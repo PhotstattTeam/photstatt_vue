@@ -1,0 +1,141 @@
+//路由守卫与站内安全跳转单元测试
+//二期接真实登录态后保留本组用例并同步断言
+
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory } from 'vue-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { useAuthStore } from '@/stores/auth'
+import { writeSession } from '@/utils/session'
+import { createAppRouter } from '../index'
+import { resolveSafeRedirect } from '../redirect'
+
+//构造独立内存路由实例供每条用例使用
+function createTestRouter() {
+  return createAppRouter(createMemoryHistory())
+}
+
+//验证站内安全跳转解析与开放重定向拦截
+describe('resolveSafeRedirect', () => {
+  it('accepts safe internal paths with query or hash', () => {
+    expect(resolveSafeRedirect('/')).toBe('/')
+    expect(resolveSafeRedirect('/?tab=today')).toBe('/?tab=today')
+    expect(resolveSafeRedirect('/#list')).toBe('/#list')
+    expect(resolveSafeRedirect(['/?filter=pending', '/ignored'])).toBe('/?filter=pending')
+  })
+
+  it('rejects external URLs, protocol-relative URLs and auth loops', () => {
+    expect(resolveSafeRedirect('https://evil.example.com')).toBe('/')
+    expect(resolveSafeRedirect('//evil.example.com/phish')).toBe('/')
+    expect(resolveSafeRedirect('javascript:alert(1)')).toBe('/')
+    expect(resolveSafeRedirect('/login')).toBe('/')
+    expect(resolveSafeRedirect('/login?redirect=/')).toBe('/')
+    expect(resolveSafeRedirect('/register')).toBe('/')
+    expect(resolveSafeRedirect('/register#form')).toBe('/')
+  })
+
+  it('falls back to root for missing or non-string input', () => {
+    expect(resolveSafeRedirect(undefined)).toBe('/')
+    expect(resolveSafeRedirect(null)).toBe('/')
+    expect(resolveSafeRedirect('   ')).toBe('/')
+  })
+})
+
+//验证路由守卫拦截、兜底跳转、登出回防与零请求约束
+describe('router auth guard', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('redirects unauthenticated visit to / toward /login?redirect=/', async () => {
+    const router = createTestRouter()
+
+    await router.push('/')
+    await router.isReady()
+
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/')
+  })
+
+  it('protects /insights behind auth guard and allows authenticated navigation', async () => {
+    const guestRouter = createTestRouter()
+
+    await guestRouter.push('/insights')
+    await guestRouter.isReady()
+
+    expect(guestRouter.currentRoute.value.path).toBe('/login')
+    expect(guestRouter.currentRoute.value.query.redirect).toBe('/insights')
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    setActivePinia(createPinia())
+    const authedRouter = createTestRouter()
+
+    await authedRouter.push('/insights')
+    await authedRouter.isReady()
+
+    expect(authedRouter.currentRoute.value.path).toBe('/insights')
+    expect(authedRouter.currentRoute.value.name).toBe('insights')
+    expect(authedRouter.currentRoute.value.meta.layout).toBe('app')
+    expect(authedRouter.currentRoute.value.meta.transitionTitle).toBe('INSIGHTS')
+  })
+
+  it('allows unauthenticated access to /login and /register', async () => {
+    const router = createTestRouter()
+
+    await router.push('/login')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/login')
+
+    await router.push('/register')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/register')
+  })
+
+  it('routes unknown paths through / to /login when unauthenticated', async () => {
+    const router = createTestRouter()
+
+    await router.push('/unknown/page')
+    await router.isReady()
+
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/')
+  })
+
+  it('redirects authenticated visits on /login and /register back to /', async () => {
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    const router = createTestRouter()
+
+    await router.push('/login')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/')
+
+    await router.push('/register')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/')
+  })
+
+  it('blocks returning to / after logout without issuing any network requests', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    const router = createTestRouter()
+
+    await router.push('/')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/')
+
+    const auth = useAuthStore()
+    auth.logout()
+    await router.replace('/login')
+    expect(router.currentRoute.value.path).toBe('/login')
+
+    await router.push('/')
+    expect(router.currentRoute.value.path).toBe('/login')
+    expect(router.currentRoute.value.query.redirect).toBe('/')
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})

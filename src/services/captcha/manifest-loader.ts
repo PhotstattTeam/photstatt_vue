@@ -1,0 +1,173 @@
+//人机验证静态图片清单加载与 Schema 校验
+//从 public/captcha/manifest.json 读取自定义分类与 key/value 图片映射
+
+import {
+  CaptchaPoolError,
+  type CaptchaCategoryConfig,
+  type CaptchaManifest,
+  type CaptchaManifestItem,
+} from './types'
+
+export const CAPTCHA_MANIFEST_VERSION = 1
+export const CAPTCHA_GRID_SIZE = 9
+export const MIN_CAPTCHA_CATEGORIES = 2
+export const DEFAULT_CAPTCHA_DIR = 'captcha'
+export const DEFAULT_MANIFEST_FILENAME = 'manifest.json'
+
+export interface LoadCaptchaManifestOptions {
+  manifestUrl?: string
+  baseUrl?: string
+  fetchFn?: typeof fetch
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizeBaseUrl(raw?: string): string {
+  const base = (raw ?? import.meta.env.BASE_URL ?? '/').trim()
+  if (!base) return '/'
+  return base.endsWith('/') ? base : `${base}/`
+}
+
+//解析清单中的图片路径：支持外链/data URL、站点根路径、以及相对 public/captcha/ 的文件名
+export function resolveCaptchaAssetUrl(src: string, baseUrl?: string): string {
+  const trimmed = src.trim()
+  if (!trimmed) return ''
+
+  if (/^(?:https?:|data:|blob:)/i.test(trimmed)) {
+    return trimmed
+  }
+
+  const base = normalizeBaseUrl(baseUrl)
+  if (trimmed.startsWith('/')) {
+    return `${base}${trimmed.slice(1)}`
+  }
+
+  const cleaned = trimmed.replace(/^\.\//, '')
+  if (cleaned.startsWith(`${DEFAULT_CAPTCHA_DIR}/`)) {
+    return `${base}${cleaned}`
+  }
+
+  return `${base}${DEFAULT_CAPTCHA_DIR}/${cleaned}`
+}
+
+//校验并规范化 manifest JSON，确保至少 2 个有效分类且总图数 >= 9
+export function parseCaptchaManifest(raw: unknown, baseUrl?: string): CaptchaManifest {
+  if (!isRecord(raw)) {
+    throw new CaptchaPoolError('MANIFEST_INVALID', '题库清单格式无效：根节点必须为 JSON 对象')
+  }
+
+  if (raw.version !== CAPTCHA_MANIFEST_VERSION) {
+    throw new CaptchaPoolError(
+      'MANIFEST_INVALID',
+      `题库清单版本不受支持（仅支持 version: ${CAPTCHA_MANIFEST_VERSION}）`,
+    )
+  }
+
+  if (!isRecord(raw.categories)) {
+    throw new CaptchaPoolError('MANIFEST_INVALID', '题库清单缺少有效的 categories 分类表')
+  }
+
+  const categories: Record<string, CaptchaCategoryConfig> = {}
+  for (const [rawValue, config] of Object.entries(raw.categories)) {
+    const value = rawValue.trim()
+    if (!value) continue
+
+    let label = ''
+    if (typeof config === 'string') {
+      label = config.trim()
+    } else if (isRecord(config) && typeof config.label === 'string') {
+      label = config.label.trim()
+    }
+
+    if (label) {
+      categories[value] = { label }
+    }
+  }
+
+  if (!Array.isArray(raw.items)) {
+    throw new CaptchaPoolError('MANIFEST_INVALID', '题库清单缺少有效的 items 图片列表')
+  }
+
+  const seenKeys = new Set<string>()
+  const items: CaptchaManifestItem[] = []
+  const populatedCategories = new Set<string>()
+
+  for (const entry of raw.items) {
+    if (!isRecord(entry)) continue
+
+    const key =
+      typeof entry.key === 'string' || typeof entry.key === 'number' ? String(entry.key).trim() : ''
+    const rawSrc = typeof entry.src === 'string' ? entry.src.trim() : ''
+    const value =
+      typeof entry.value === 'string' || typeof entry.value === 'number'
+        ? String(entry.value).trim()
+        : ''
+
+    if (!key || seenKeys.has(key) || !rawSrc || !value || !categories[value]) {
+      continue
+    }
+
+    const resolvedSrc = resolveCaptchaAssetUrl(rawSrc, baseUrl)
+    if (!resolvedSrc) continue
+
+    seenKeys.add(key)
+    populatedCategories.add(value)
+    items.push({
+      key,
+      src: resolvedSrc,
+      value,
+    })
+  }
+
+  if (populatedCategories.size < MIN_CAPTCHA_CATEGORIES || items.length < CAPTCHA_GRID_SIZE) {
+    throw new CaptchaPoolError(
+      'INSUFFICIENT_IMAGES',
+      `题库图片不足：至少需要 ${MIN_CAPTCHA_CATEGORIES} 个分类且合计不少于 ${CAPTCHA_GRID_SIZE} 张有效图片`,
+    )
+  }
+
+  return {
+    version: CAPTCHA_MANIFEST_VERSION,
+    categories,
+    items,
+  }
+}
+
+//从 public/captcha/manifest.json 运行时加载题库清单（每次刷新支持热替换图片与配置）
+export async function loadCaptchaManifest(
+  options: LoadCaptchaManifestOptions = {},
+): Promise<CaptchaManifest> {
+  const base = normalizeBaseUrl(options.baseUrl)
+  const manifestUrl =
+    options.manifestUrl ?? `${base}${DEFAULT_CAPTCHA_DIR}/${DEFAULT_MANIFEST_FILENAME}`
+  const fetchImpl = options.fetchFn ?? globalThis.fetch
+
+  if (typeof fetchImpl !== 'function') {
+    throw new CaptchaPoolError('MANIFEST_LOAD_FAILED', '当前运行环境不支持加载本地题库清单')
+  }
+
+  let response: Response
+  try {
+    response = await fetchImpl(manifestUrl, { cache: 'no-cache' })
+  } catch {
+    throw new CaptchaPoolError('MANIFEST_LOAD_FAILED', '无法读取题库清单，请检查 public/captcha/manifest.json')
+  }
+
+  if (!response.ok) {
+    throw new CaptchaPoolError(
+      'MANIFEST_LOAD_FAILED',
+      `题库清单加载失败（HTTP ${response.status}），请检查 public/captcha/manifest.json`,
+    )
+  }
+
+  let json: unknown
+  try {
+    json = await response.json()
+  } catch {
+    throw new CaptchaPoolError('MANIFEST_INVALID', '题库清单 JSON 解析失败，请检查语法格式')
+  }
+
+  return parseCaptchaManifest(json, base)
+}

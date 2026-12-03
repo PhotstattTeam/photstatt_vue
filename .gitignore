@@ -37,3 +37,7 @@ __screenshots__/
 
 # Vite
 *.timestamp-*-*.mjs
+
+# Local development guides
+docs/phase-1-guide.md
+docs/lab-sync-guide.md

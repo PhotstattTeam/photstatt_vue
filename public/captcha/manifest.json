@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "categories": {
+    "stripes": { "label": "斜纹条纹" },
+    "rings": { "label": "同心圆环" },
+    "diamond": { "label": "菱形图案" },
+    "cross": { "label": "十字图案" }
+  },
+  "items": [
+    { "key": "tile-01", "src": "tile-01.png", "value": "stripes" },
+    { "key": "tile-02", "src": "tile-02.png", "value": "stripes" },
+    { "key": "tile-03", "src": "tile-03.png", "value": "stripes" },
+    { "key": "tile-04", "src": "tile-04.png", "value": "stripes" },
+    { "key": "tile-05", "src": "tile-05.png", "value": "rings" },
+    { "key": "tile-06", "src": "tile-06.png", "value": "rings" },
+    { "key": "tile-07", "src": "tile-07.png", "value": "rings" },
+    { "key": "tile-08", "src": "tile-08.png", "value": "rings" },
+    { "key": "tile-09", "src": "tile-09.png", "value": "diamond" },
+    { "key": "tile-10", "src": "tile-10.png", "value": "diamond" },
+    { "key": "tile-11", "src": "tile-11.png", "value": "diamond" },
+    { "key": "tile-12", "src": "tile-12.png", "value": "diamond" },
+    { "key": "tile-13", "src": "tile-13.png", "value": "cross" },
+    { "key": "tile-14", "src": "tile-14.png", "value": "cross" },
+    { "key": "tile-15", "src": "tile-15.png", "value": "cross" },
+    { "key": "tile-16", "src": "tile-16.png", "value": "cross" }
+  ]
+}

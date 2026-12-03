@@ -1,0 +1,498 @@
+<script setup lang="ts">
+//个人 Todo 首页与列表操作编排
+//二期保留页面结构，按需扩展计划组与日历入口
+
+import { computed, onMounted, ref } from 'vue'
+import {
+  UiButton,
+  UiCard,
+  UiCheckbox,
+  UiEmpty,
+  UiModal,
+  UiPage,
+  UiSpin,
+  UiTag,
+  UiText,
+  UiTitle,
+  useMessage,
+} from 'photstatt-ui'
+
+import TodoEditorDrawer from '@/components/todo/TodoEditorDrawer.vue'
+import { PlanRepositoryError } from '@/repositories/plan-repository'
+import { useAuthStore } from '@/stores/auth'
+import { useTodoStore } from '@/stores/todo'
+import { PLAN_STATUS_LABELS, type PersonalPlan, type PlanStatus } from '@/types/TodoConstant'
+import { formatPlanRange } from '@/utils/time'
+
+//定义四态对应的标签语义配色
+type StatusTagType = 'default' | 'info' | 'success' | 'warning'
+
+const PLAN_STATUS_TAG_TYPES: Record<PlanStatus, StatusTagType> = {
+  not_started: 'default',
+  in_progress: 'info',
+  completed: 'success',
+  cancelled: 'warning',
+}
+
+//初始化 Store 与消息提示
+const authStore = useAuthStore()
+const todoStore = useTodoStore()
+const message = useMessage()
+
+//维护抽屉、删除弹窗与单行勾选状态
+const drawerVisible = ref(false)
+const editingPlan = ref<PersonalPlan | null>(null)
+const deleteTarget = ref<PersonalPlan | null>(null)
+const deleting = ref(false)
+const togglingIds = ref<Set<string>>(new Set())
+//用 deleteTarget 是否为空直接控制弹窗开关，避免目标与显隐状态不同步
+
+//派生当前账号展示名称
+const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
+
+//挂载时拉取当前邮箱名下计划
+onMounted(() => {
+  void todoStore.load()
+})
+
+//控制新建与编辑抽屉开关及提示
+function openCreateDrawer(): void {
+  editingPlan.value = null
+  drawerVisible.value = true
+}
+
+function openEditDrawer(plan: PersonalPlan): void {
+  editingPlan.value = plan
+  drawerVisible.value = true
+}
+
+function handleDrawerSaved(_plan: PersonalPlan, mode: 'create' | 'edit'): void {
+  message.success(mode === 'create' ? '计划已创建' : '计划已更新')
+}
+
+//构造复选框无障碍读屏文案
+function checkboxAriaLabel(plan: PersonalPlan): string {
+  return plan.status === 'completed' ? `取消完成：${plan.title}` : `标记完成：${plan.title}`
+}
+
+//快捷切换计划完成状态
+async function handleToggleComplete(plan: PersonalPlan, checked: boolean): Promise<void> {
+  if (togglingIds.value.has(plan.id)) return
+
+  const next = new Set(togglingIds.value)
+  next.add(plan.id)
+  togglingIds.value = next
+
+  try {
+    await todoStore.toggleComplete(plan, checked)
+    message.success(checked ? '已标记为完成' : '已恢复为未开始')
+  } catch (error: unknown) {
+    message.error(
+      error instanceof PlanRepositoryError ? error.message : '更新计划状态失败，请稍后重试',
+    )
+  } finally {
+    const cleaned = new Set(togglingIds.value)
+    cleaned.delete(plan.id)
+    togglingIds.value = cleaned
+  }
+}
+//新建 Set 赋值更新 togglingIds，保证单行禁用态准确响应
+
+//打开与取消删除二次确认弹窗
+function requestDelete(plan: PersonalPlan): void {
+  deleteTarget.value = plan
+}
+
+function handleDeleteModalShowChange(nextShow: boolean): void {
+  if (!nextShow && !deleting.value) {
+    deleteTarget.value = null
+  }
+}
+
+function cancelDelete(): void {
+  if (deleting.value) return
+  deleteTarget.value = null
+}
+
+//确认硬删除目标计划
+async function confirmDelete(): Promise<void> {
+  const target = deleteTarget.value
+  if (!target || deleting.value) return
+
+  deleting.value = true
+  try {
+    await todoStore.remove(target.id)
+    if (editingPlan.value?.id === target.id) {
+      drawerVisible.value = false
+      editingPlan.value = null
+    }
+    deleteTarget.value = null
+    message.success('计划已删除')
+  } catch (error: unknown) {
+    message.error(
+      error instanceof PlanRepositoryError ? error.message : '删除计划失败，请稍后重试',
+    )
+  } finally {
+    deleting.value = false
+  }
+}
+//若删掉的正好是抽屉编辑项，顺手关闭抽屉防止引用已删除数据
+</script>
+
+<template>
+  <UiPage class="todo-page-root">
+    <div class="todo-page">
+      <header class="todo-header">
+        <div class="todo-header__intro">
+          <UiText level="meta" tag="p" class="todo-eyebrow">PHOTSTATT / PERSONAL PLANS</UiText>
+          <UiTitle level="display" tag="h1" class="todo-title">我的计划</UiTitle>
+          <UiText level="support" tag="p" class="todo-subtitle">
+            当前账号：{{ currentUserName }}
+            <template v-if="authStore.currentEmail && authStore.displayName">
+              （{{ authStore.currentEmail }}）
+            </template>
+            · 数据按邮箱隔离保存于本机浏览器。
+          </UiText>
+        </div>
+
+        <div v-if="todoStore.plans.length > 0" class="todo-header__actions">
+          <UiButton attr-type="button" type="primary" @click="openCreateDrawer">
+            新建计划
+          </UiButton>
+        </div>
+      </header>
+
+      <section class="todo-stats" aria-label="计划统计">
+        <div class="todo-stat">
+          <UiText level="meta" tag="span" class="todo-stat__label">全部计划</UiText>
+          <span class="ui-type-section todo-stat__value">{{ todoStore.totalCount }}</span>
+        </div>
+        <div class="todo-stat">
+          <UiText level="meta" tag="span" class="todo-stat__label">待处理</UiText>
+          <span class="ui-type-section todo-stat__value">{{ todoStore.pendingCount }}</span>
+        </div>
+        <div class="todo-stat">
+          <UiText level="meta" tag="span" class="todo-stat__label">已完成</UiText>
+          <span class="ui-type-section todo-stat__value">{{ todoStore.completedCount }}</span>
+        </div>
+      </section>
+
+      <UiCard title="个人计划清单">
+        <template #header-extra>
+          <UiText level="meta" tag="span" class="todo-list-meta">
+            按开始时间升序 · 待处理 {{ todoStore.pendingCount }} / 共 {{ todoStore.totalCount }}
+          </UiText>
+        </template>
+
+        <UiSpin :show="todoStore.loading" description="正在加载个人计划...">
+          <UiEmpty
+            v-if="!todoStore.loading && todoStore.plans.length === 0"
+            description="还没有个人计划，创建第一条待办开始安排时间吧。"
+          >
+            <template #extra>
+              <UiButton attr-type="button" type="primary" @click="openCreateDrawer">
+                新建计划
+              </UiButton>
+            </template>
+          </UiEmpty>
+
+          <ul v-else class="todo-list">
+            <li
+              v-for="plan in todoStore.plans"
+              :key="plan.id"
+              class="todo-item"
+              :class="{
+                'todo-item--muted': plan.status === 'completed' || plan.status === 'cancelled',
+              }"
+            >
+              <div class="todo-item__check">
+                <UiCheckbox
+                  :checked="plan.status === 'completed'"
+                  :disabled="togglingIds.has(plan.id)"
+                  :aria-label="checkboxAriaLabel(plan)"
+                  @update:checked="(checked) => handleToggleComplete(plan, checked)"
+                />
+              </div>
+
+              <div class="todo-item__body">
+                <div class="todo-item__head">
+                  <UiText
+                    level="item"
+                    tag="p"
+                    :delete="plan.status === 'completed'"
+                    class="todo-item__title"
+                  >
+                    {{ plan.title }}
+                  </UiText>
+                  <UiTag :type="PLAN_STATUS_TAG_TYPES[plan.status]" size="small">
+                    {{ PLAN_STATUS_LABELS[plan.status] }}
+                  </UiTag>
+                </div>
+
+                <UiText level="meta" tag="p" class="todo-item__time">
+                  {{ formatPlanRange(plan.startAt, plan.endAt) }}
+                </UiText>
+
+                <UiText v-if="plan.note" level="body" tag="p" class="todo-item__note">
+                  {{ plan.note }}
+                </UiText>
+              </div>
+
+              <div class="todo-item__actions">
+                <UiButton
+                  attr-type="button"
+                  size="small"
+                  secondary
+                  @click="openEditDrawer(plan)"
+                >
+                  编辑
+                </UiButton>
+                <UiButton
+                  attr-type="button"
+                  size="small"
+                  type="error"
+                  tertiary
+                  @click="requestDelete(plan)"
+                >
+                  删除
+                </UiButton>
+              </div>
+            </li>
+          </ul>
+        </UiSpin>
+      </UiCard>
+
+      <TodoEditorDrawer
+        v-model:show="drawerVisible"
+        :plan="editingPlan"
+        @saved="handleDrawerSaved"
+      />
+
+      <UiModal
+        :show="deleteTarget !== null"
+        eyebrow="DELETE PLAN"
+        title="删除个人计划"
+        :close-on-esc="!deleting"
+        :close-on-mask-click="!deleting"
+        :show-close="!deleting"
+        @update:show="handleDeleteModalShowChange"
+      >
+        <div class="delete-modal__body">
+          <UiText level="body" tag="p" class="delete-modal__text">
+            确定要删除「{{ deleteTarget?.title }}」吗？
+          </UiText>
+          <UiText level="support" tag="p" class="delete-modal__warn">
+            一期为硬删除，删除后该计划将从本机存储中移除且无法恢复。
+          </UiText>
+        </div>
+
+        <template #footer>
+          <div class="delete-modal__footer">
+            <UiButton attr-type="button" secondary :disabled="deleting" @click="cancelDelete">
+              取消
+            </UiButton>
+            <UiButton attr-type="button" type="error" :loading="deleting" @click="confirmDelete">
+              确认删除
+            </UiButton>
+          </div>
+        </template>
+      </UiModal>
+    </div>
+  </UiPage>
+</template>
+
+<style scoped>
+.todo-page-root {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+.todo-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-6);
+  width: min(64rem, 100%);
+  margin: 0 auto;
+  padding: var(--ui-space-6) var(--ui-space-5) var(--ui-space-8);
+}
+
+.todo-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--ui-space-4);
+}
+
+.todo-header__intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.todo-eyebrow {
+  margin: 0;
+  color: var(--ui-color-accent);
+}
+
+.todo-title {
+  margin: 0;
+}
+
+.todo-subtitle {
+  margin: 0;
+  color: var(--ui-color-muted);
+}
+
+.todo-header__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-3);
+}
+
+.todo-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--ui-space-3);
+}
+
+.todo-stat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  padding: var(--ui-space-4);
+  background: var(--ui-surface-panel);
+  border: var(--ui-border-width) solid var(--ui-color-line);
+  border-radius: var(--ui-radius);
+}
+
+.todo-stat__label {
+  color: var(--ui-color-muted);
+}
+
+.todo-stat__value {
+  color: var(--ui-color-text-on-light);
+}
+
+.todo-list-meta {
+  color: var(--ui-color-muted);
+}
+
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-4) 0;
+  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
+}
+
+.todo-item:first-child {
+  padding-top: 0;
+}
+
+.todo-item:last-child {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.todo-item--muted .todo-item__title,
+.todo-item--muted .todo-item__note {
+  color: var(--ui-color-muted);
+}
+
+.todo-item__check {
+  padding-top: var(--ui-space-1);
+}
+
+.todo-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+  min-width: 0;
+}
+
+.todo-item__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.todo-item__title {
+  margin: 0;
+  word-break: break-word;
+}
+
+.todo-item__time {
+  margin: 0;
+  color: var(--ui-color-muted);
+}
+
+.todo-item__note {
+  margin: var(--ui-space-1) 0 0;
+  color: var(--ui-color-muted-strong);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.todo-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.delete-modal__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+}
+
+.delete-modal__text {
+  margin: 0;
+  color: var(--ui-color-text-on-dark);
+}
+
+.delete-modal__warn {
+  margin: 0;
+  color: color-mix(in srgb, var(--ui-color-text-on-dark) 72%, transparent);
+}
+
+.delete-modal__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--ui-space-3);
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .todo-page {
+    padding: var(--ui-space-5) var(--ui-space-4) var(--ui-space-7);
+  }
+
+  .todo-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .todo-item {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .todo-item__actions {
+    grid-column: 2;
+    margin-top: var(--ui-space-2);
+  }
+}
+</style>
