@@ -1,1 +1,69 @@
+/*应用全局样式入口、画布底色与滚动条修复*/
+/*二期调整主题画布色时同步复用 --ui-surface-canvas。*/
 @import "tailwindcss";
+
+/*同步三层根容器底色并锁定滚动条挂载态*/
+html {
+  overflow-y: scroll;
+  background: var(--ui-surface-canvas);
+}
+
+body,
+#app {
+  background: var(--ui-surface-canvas);
+}
+/*用 overflow-y: scroll 保持自定义滚动条常驻，规避 Chromium 下 auto + scrollbar-gutter: stable 切回短页时回退原生棕灰轨与宽度跳变*/
+
+/*为不支持 webkit 伪元素的浏览器提供细轨回退*/
+@supports not selector(::-webkit-scrollbar) {
+  html {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ui-color-line-strong) transparent;
+  }
+
+  body,
+  .app-sidebar {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ui-color-line-strong) transparent;
+  }
+}
+/*隔离标准属性，防止 Chromium 121+ 禁用下方的 webkit 滚动条样式*/
+
+/*定义全局极简透明轨滚动条并隐藏箭头按钮*/
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track {
+  background: var(--ui-surface-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--ui-color-line-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--ui-radius);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ui-color-muted-strong);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--ui-surface-canvas);
+}
+/*短页无内容可滚时滑块自动不绘制，轨道与画布同色从而视觉隐形且切页零横移*/

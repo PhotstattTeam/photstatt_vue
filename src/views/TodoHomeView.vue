@@ -8,6 +8,7 @@ import {
   UiCard,
   UiCheckbox,
   UiEmpty,
+  UiInput,
   UiModal,
   UiPage,
   UiSpin,
@@ -16,12 +17,14 @@ import {
   UiTitle,
   useMessage,
 } from 'photstatt-ui'
+import { UiDatePicker } from 'photstatt-ui/date-picker'
 
 import TodoEditorDrawer from '@/components/todo/TodoEditorDrawer.vue'
 import { PlanRepositoryError } from '@/repositories/plan-repository'
 import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
 import { PLAN_STATUS_LABELS, type PersonalPlan, type PlanStatus } from '@/types/TodoConstant'
+import { filterPlans, hasActivePlanFilter } from '@/utils/plan-filter'
 import { formatPlanRange } from '@/utils/time'
 
 //定义四态对应的标签语义配色
@@ -47,8 +50,33 @@ const deleting = ref(false)
 const togglingIds = ref<Set<string>>(new Set())
 //用 deleteTarget 是否为空直接控制弹窗开关，避免目标与显隐状态不同步
 
+//维护词条与有效日期检索状态
+const searchKeyword = ref('')
+const filterDate = ref<number | null>(null)
+
+//计算当前筛选状态与过滤后的计划列表
+const isFiltering = computed(() =>
+  hasActivePlanFilter({
+    keyword: searchKeyword.value,
+    date: filterDate.value,
+  }),
+)
+const filteredPlans = computed(() =>
+  filterPlans(todoStore.plans, {
+    keyword: searchKeyword.value,
+    date: filterDate.value,
+  }),
+)
+//筛选仅作用于列表展示，顶部汇总统计仍反映当前账号全局数据
+
 //派生当前账号展示名称
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
+
+//一键清空词条与日期筛选条件
+function clearFilters(): void {
+  searchKeyword.value = ''
+  filterDate.value = null
+}
 
 //挂载时拉取当前邮箱名下计划
 onMounted(() => {
@@ -180,9 +208,50 @@ async function confirmDelete(): Promise<void> {
       <UiCard title="个人计划清单">
         <template #header-extra>
           <UiText level="meta" tag="span" class="todo-list-meta">
-            按开始时间升序 · 待处理 {{ todoStore.pendingCount }} / 共 {{ todoStore.totalCount }}
+            <template v-if="isFiltering">
+              筛选结果 {{ filteredPlans.length }} / 共 {{ todoStore.totalCount }} 条
+            </template>
+            <template v-else>
+              按开始时间升序 · 待处理 {{ todoStore.pendingCount }} / 共 {{ todoStore.totalCount }}
+            </template>
           </UiText>
         </template>
+
+        <div
+          v-if="todoStore.plans.length > 0"
+          class="todo-toolbar"
+          role="search"
+          aria-label="计划检索与日期筛选"
+        >
+          <div class="todo-toolbar__keyword">
+            <UiInput
+              v-model="searchKeyword"
+              type="search"
+              clearable
+              placeholder="按标题或备注检索计划..."
+              :input-props="{ 'aria-label': '按标题或备注检索计划' }"
+            />
+          </div>
+
+          <div class="todo-toolbar__date">
+            <UiDatePicker
+              v-model="filterDate"
+              clearable
+              format="yyyy-MM-dd"
+              placeholder="按有效日期筛选"
+            />
+          </div>
+
+          <UiButton
+            v-if="isFiltering"
+            attr-type="button"
+            secondary
+            class="todo-toolbar__reset"
+            @click="clearFilters"
+          >
+            清空筛选
+          </UiButton>
+        </div>
 
         <UiSpin :show="todoStore.loading" description="正在加载个人计划...">
           <UiEmpty
@@ -196,9 +265,20 @@ async function confirmDelete(): Promise<void> {
             </template>
           </UiEmpty>
 
+          <UiEmpty
+            v-else-if="!todoStore.loading && filteredPlans.length === 0"
+            description="未找到匹配的个人计划，请尝试调整关键词或有效日期。"
+          >
+            <template #extra>
+              <UiButton attr-type="button" secondary @click="clearFilters">
+                清空筛选
+              </UiButton>
+            </template>
+          </UiEmpty>
+
           <ul v-else class="todo-list">
             <li
-              v-for="plan in todoStore.plans"
+              v-for="plan in filteredPlans"
               :key="plan.id"
               class="todo-item"
               :class="{
@@ -381,6 +461,30 @@ async function confirmDelete(): Promise<void> {
   color: var(--ui-color-muted);
 }
 
+.todo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-3);
+  margin-bottom: var(--ui-space-4);
+  padding-bottom: var(--ui-space-4);
+  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
+}
+
+.todo-toolbar__keyword {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.todo-toolbar__date {
+  flex: 0 1 13rem;
+  min-width: 11rem;
+}
+
+.todo-toolbar__reset {
+  flex: none;
+}
+
 .todo-list {
   display: flex;
   flex-direction: column;
@@ -484,6 +588,19 @@ async function confirmDelete(): Promise<void> {
 
   .todo-stats {
     grid-template-columns: 1fr;
+  }
+
+  .todo-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .todo-toolbar__keyword,
+  .todo-toolbar__date,
+  .todo-toolbar__reset {
+    flex: none;
+    width: 100%;
+    min-width: 0;
   }
 
   .todo-item {
