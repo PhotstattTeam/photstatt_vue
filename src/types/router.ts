@@ -4,13 +4,14 @@
 import 'vue-router'
 
 //定义壳层布局模式类型
-export type RouteLayout = 'auth' | 'app'
+export type RouteLayout = 'auth' | 'app' | 'docs'
 
 //向 vue-router 补充 RouteMeta 字段
 declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
     layout?: RouteLayout
+    transitionGroup?: string
     transitionTitle?: string
     transitionDescription?: string
   }

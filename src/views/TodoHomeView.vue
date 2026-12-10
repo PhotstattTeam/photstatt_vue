@@ -19,12 +19,19 @@ import {
 } from 'photstatt-ui'
 import { UiDatePicker } from 'photstatt-ui/date-picker'
 
+import StateCharacterCard from '@/components/common/StateCharacterCard.vue'
 import TodoEditorDrawer from '@/components/todo/TodoEditorDrawer.vue'
 import { PlanRepositoryError } from '@/repositories/plan-repository'
 import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
 import { PLAN_STATUS_LABELS, type PersonalPlan, type PlanStatus } from '@/types/TodoConstant'
 import { filterPlans, hasActivePlanFilter } from '@/utils/plan-filter'
+import {
+  getHighestPlanUrgency,
+  getPlanUrgency,
+  resolveUrgencyCardVariant,
+  type PlanUrgency,
+} from '@/utils/plan-urgency'
 import { formatPlanRange } from '@/utils/time'
 
 //定义四态对应的标签语义配色
@@ -41,6 +48,10 @@ const PLAN_STATUS_TAG_TYPES: Record<PlanStatus, StatusTagType> = {
 const authStore = useAuthStore()
 const todoStore = useTodoStore()
 const message = useMessage()
+
+//记录本次页面访问的紧急度基准时间
+const urgencyNow = ref(Date.now())
+//挂载与保存后刷新基准时间，避免同次渲染内状态闪烁
 
 //维护抽屉、删除弹窗与单行勾选状态
 const drawerVisible = ref(false)
@@ -69,6 +80,17 @@ const filteredPlans = computed(() =>
 )
 //筛选仅作用于列表展示，顶部汇总统计仍反映当前账号全局数据
 
+//计算列表卡片最高紧急度与变体
+const listUrgency = computed<PlanUrgency>(() =>
+  getHighestPlanUrgency(todoStore.plans, urgencyNow.value),
+)
+const listCardVariant = computed(() => resolveUrgencyCardVariant(listUrgency.value))
+
+//计算单条计划的紧急度级别
+function getRowUrgency(plan: PersonalPlan): PlanUrgency {
+  return getPlanUrgency(plan, urgencyNow.value)
+}
+
 //派生当前账号展示名称
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
 
@@ -80,6 +102,7 @@ function clearFilters(): void {
 
 //挂载时拉取当前邮箱名下计划
 onMounted(() => {
+  urgencyNow.value = Date.now()
   void todoStore.load()
 })
 
@@ -95,6 +118,7 @@ function openEditDrawer(plan: PersonalPlan): void {
 }
 
 function handleDrawerSaved(_plan: PersonalPlan, mode: 'create' | 'edit'): void {
+  urgencyNow.value = Date.now()
   message.success(mode === 'create' ? '计划已创建' : '计划已更新')
 }
 
@@ -205,7 +229,7 @@ async function confirmDelete(): Promise<void> {
         </div>
       </section>
 
-      <UiCard title="个人计划清单">
+      <UiCard title="个人计划清单" :variant="listCardVariant">
         <template #header-extra>
           <UiText level="meta" tag="span" class="todo-list-meta">
             <template v-if="isFiltering">
@@ -265,16 +289,17 @@ async function confirmDelete(): Promise<void> {
             </template>
           </UiEmpty>
 
-          <UiEmpty
+          <StateCharacterCard
             v-else-if="!todoStore.loading && filteredPlans.length === 0"
-            description="未找到匹配的个人计划，请尝试调整关键词或有效日期。"
+            class="todo-search-empty"
+            state="not_found"
+            description="貌似并没有与之相匹配的项目呢"
+            image-alt="未找到匹配项目表情包"
           >
-            <template #extra>
-              <UiButton attr-type="button" secondary @click="clearFilters">
-                清空筛选
-              </UiButton>
+            <template #actions>
+              <UiButton attr-type="button" secondary @click="clearFilters"> 清空筛选 </UiButton>
             </template>
-          </UiEmpty>
+          </StateCharacterCard>
 
           <ul v-else class="todo-list">
             <li
@@ -283,6 +308,8 @@ async function confirmDelete(): Promise<void> {
               class="todo-item"
               :class="{
                 'todo-item--muted': plan.status === 'completed' || plan.status === 'cancelled',
+                'todo-item--overdue': getRowUrgency(plan) === 'overdue',
+                'todo-item--deadline': getRowUrgency(plan) === 'deadline_soon',
               }"
             >
               <div class="todo-item__check">
@@ -306,6 +333,16 @@ async function confirmDelete(): Promise<void> {
                   </UiText>
                   <UiTag :type="PLAN_STATUS_TAG_TYPES[plan.status]" size="small">
                     {{ PLAN_STATUS_LABELS[plan.status] }}
+                  </UiTag>
+                  <UiTag v-if="getRowUrgency(plan) === 'overdue'" type="error" size="small">
+                    已逾期
+                  </UiTag>
+                  <UiTag
+                    v-else-if="getRowUrgency(plan) === 'deadline_soon'"
+                    type="warning"
+                    size="small"
+                  >
+                    24h 内截止
                   </UiTag>
                 </div>
 
@@ -485,6 +522,10 @@ async function confirmDelete(): Promise<void> {
   flex: none;
 }
 
+.todo-search-empty {
+  margin-top: var(--ui-space-2);
+}
+
 .todo-list {
   display: flex;
   flex-direction: column;
@@ -514,6 +555,16 @@ async function confirmDelete(): Promise<void> {
 .todo-item--muted .todo-item__title,
 .todo-item--muted .todo-item__note {
   color: var(--ui-color-muted);
+}
+
+.todo-item--overdue {
+  padding-left: var(--ui-space-3);
+  border-left: var(--ui-border-width-strong) solid var(--ui-color-danger);
+}
+
+.todo-item--deadline {
+  padding-left: var(--ui-space-3);
+  border-left: var(--ui-border-width-strong) solid var(--ui-color-warning);
 }
 
 .todo-item__check {

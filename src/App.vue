@@ -3,7 +3,7 @@
 //二期新增业务页面时直接扩展侧边栏导航链接
 
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { RouterLink, RouterView, useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
 import {
   UiConfigProvider,
   UiMessageProvider,
@@ -22,8 +22,18 @@ import { useThemeStore } from '@/stores/theme'
 const route = useRoute()
 const themeStore = useThemeStore()
 
-//按路由元信息决定是否展示已登录侧边栏
+//按路由元信息控制主侧边栏与认证页主题条
 const showSidebar = computed(() => route.meta.layout === 'app')
+const showAuthThemeBar = computed(() => route.meta.layout === 'auth')
+
+//解析视图切换键以复用同组页面实例
+function resolveRouteViewKey(viewRoute: RouteLocationNormalizedLoaded): string {
+  if (typeof viewRoute.meta.transitionGroup === 'string') {
+    return viewRoute.meta.transitionGroup
+  }
+  return viewRoute.matched[0]?.path ?? viewRoute.path
+}
+//同一文档组内的列表与正文共享实例，避免侧边栏重建与整页模糊闪烁
 
 //配置侧边栏共享悬停框
 const navRef = ref<HTMLElement | null>(null)
@@ -61,11 +71,16 @@ function prefersReducedMotion(): boolean {
 }
 //使用可选链兼容无 matchMedia 的测试运行环境
 
-//监听真实路径切换并触发页面转场
+//监听真实路径切换并按模块分组触发转场
 watch(
-  () => route.path,
-  (_path, previous) => {
-    if (previous === undefined) return
+  () => ({
+    path: route.path,
+    group: typeof route.meta.transitionGroup === 'string' ? route.meta.transitionGroup : '',
+  }),
+  (next, previous) => {
+    if (!previous) return
+    if (next.path === previous.path) return
+    if (next.group && next.group === previous.group) return
     if (prefersReducedMotion()) return
 
     const meta = resolveTransitionMeta()
@@ -79,7 +94,7 @@ watch(
     }, 700)
   },
 )
-//只监听 route.path 不监听 fullPath，避免 query 或 hash 变化误弹转场
+//同属 docs 模块内部切文章时跳过全屏遮罩，仅跨顶级模块切换时展示转场
 
 //路径或侧边栏显隐变化后重测悬停框位置
 watch(
@@ -135,7 +150,7 @@ onBeforeUnmount(() => {
             </div>
           </aside>
 
-          <div v-else class="auth-theme-bar">
+          <div v-else-if="showAuthThemeBar" class="auth-theme-bar">
             <ThemeSwitcher />
           </div>
 
@@ -143,10 +158,7 @@ onBeforeUnmount(() => {
             <div class="app-main__content">
               <RouterView v-slot="{ Component, route: viewRoute }">
                 <Transition name="app-page" mode="out-in">
-                  <component
-                    :is="Component"
-                    :key="viewRoute.matched[0]?.path ?? viewRoute.path"
-                  />
+                  <component :is="Component" :key="resolveRouteViewKey(viewRoute)" />
                 </Transition>
               </RouterView>
             </div>

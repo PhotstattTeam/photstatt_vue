@@ -7,6 +7,7 @@ import { akTheme } from 'photstatt-ui'
 
 import './main.css'
 import 'photstatt-ui/style.css'
+import './styles/theme-overrides.css'
 
 import App from './App.vue'
 import router from './router'

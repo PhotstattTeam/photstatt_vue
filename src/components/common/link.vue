@@ -1,23 +1,28 @@
 <script setup lang="ts">
 //通用超链接导航条组件
-//后续补充文档、导航、友链与 API 地址时，只需为对应项填写 href 即可
+//二期补充导航、友链与 API 时，填写 to 或 href 即可。
+
+import { RouterLink } from 'vue-router'
 
 defineOptions({
   name: 'SiteLinks',
 })
 
+//定义底部站点链接配置项结构
 export interface SiteLinkItem {
   key: string
   label: string
+  to?: string
   href?: string
   external?: boolean
 }
 
-//链接清单：当前仅启用 GitHub 仓库，其余项保留超链接壳子
+//定义站点底部链接清单
 const LINK_ITEMS: readonly SiteLinkItem[] = [
   {
     key: 'guide',
     label: '使用指南',
+    to: '/docs',
   },
   {
     key: 'navigation',
@@ -39,7 +44,7 @@ const LINK_ITEMS: readonly SiteLinkItem[] = [
   },
 ]
 
-//拦截占位超链接默认跳转，避免污染 URL hash 或滚回顶部
+//拦截占位超链接默认跳转，避免污染地址栏
 function handlePlaceholderClick(event: MouseEvent, item: SiteLinkItem): void {
   if (!item.href) {
     event.preventDefault()
@@ -49,19 +54,23 @@ function handlePlaceholderClick(event: MouseEvent, item: SiteLinkItem): void {
 
 <template>
   <nav class="site-links" aria-label="站点链接">
-    <a
-      v-for="item in LINK_ITEMS"
-      :key="item.key"
-      class="site-links__item ui-type-support"
-      :class="{ 'site-links__item--placeholder': !item.href }"
-      :href="item.href ?? '#'"
-      :target="item.href && item.external ? '_blank' : undefined"
-      :rel="item.href && item.external ? 'noopener noreferrer' : undefined"
-      :aria-disabled="!item.href ? 'true' : undefined"
-      @click="handlePlaceholderClick($event, item)"
-    >
-      {{ item.label }}
-    </a>
+    <template v-for="item in LINK_ITEMS" :key="item.key">
+      <RouterLink v-if="item.to" class="site-links__item ui-type-support" :to="item.to">
+        {{ item.label }}
+      </RouterLink>
+      <a
+        v-else
+        class="site-links__item ui-type-support"
+        :class="{ 'site-links__item--placeholder': !item.href }"
+        :href="item.href ?? '#'"
+        :target="item.href && item.external ? '_blank' : undefined"
+        :rel="item.href && item.external ? 'noopener noreferrer' : undefined"
+        :aria-disabled="!item.href ? 'true' : undefined"
+        @click="handlePlaceholderClick($event, item)"
+      >
+        {{ item.label }}
+      </a>
+    </template>
   </nav>
 </template>
 

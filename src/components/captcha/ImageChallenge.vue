@@ -275,8 +275,9 @@ function handleReset(): void {
 <style scoped>
 .image-challenge {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--ui-space-3);
+  gap: var(--ui-space-4);
 }
 
 .image-challenge__header {
@@ -298,10 +299,10 @@ function handleReset(): void {
 
 .image-challenge__grid {
   display: grid;
-  width: min(22rem, 100%);
+  width: min(36rem, 60vh, 100%);
   margin: 0 auto;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ui-space-2);
+  gap: var(--ui-space-3);
 }
 
 .image-challenge__tile {
@@ -366,15 +367,16 @@ function handleReset(): void {
 
 .image-challenge__check {
   position: absolute;
-  right: var(--ui-space-1);
-  bottom: var(--ui-space-1);
+  right: var(--ui-space-2);
+  bottom: var(--ui-space-2);
   display: grid;
-  width: 1.35rem;
-  height: 1.35rem;
+  width: 1.65rem;
+  height: 1.65rem;
   place-items: center;
+  border-radius: 2px;
   background: var(--ui-color-accent);
   color: var(--ui-color-text-on-dark);
-  font-size: 0.75rem;
+  font-size: 0.875rem;
   font-weight: 700;
   line-height: 1;
 }
@@ -397,7 +399,8 @@ function handleReset(): void {
   align-items: center;
   justify-content: flex-end;
   gap: var(--ui-space-2);
-  margin-top: var(--ui-space-1);
+  margin-top: auto;
+  padding-top: var(--ui-space-2);
 }
 
 @media (max-width: 480px) {

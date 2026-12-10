@@ -51,10 +51,13 @@ function handleThemeChange(value: string | number | boolean): void {
 }
 
 .theme-switcher.ui-radio-group :deep(.ak-segmented__item) {
-  color: var(--ui-color-muted);
   transition:
     background-color var(--ui-motion-fast) var(--ui-ease-standard),
     color var(--ui-motion-fast) var(--ui-ease-standard);
+}
+
+.theme-switcher.ui-radio-group :deep(.ak-segmented__item:not([aria-checked='true'])) {
+  color: var(--ui-color-muted);
 }
 
 .theme-switcher.ui-radio-group :deep(.ak-segmented__item:not([aria-checked='true']):not(:disabled):hover) {
@@ -63,8 +66,8 @@ function handleThemeChange(value: string | number | boolean): void {
 }
 
 .theme-switcher.ui-radio-group :deep(.ak-segmented__item[aria-checked='true']) {
-  color: var(--ui-color-ink);
-  background: var(--ak-segmented-signal);
+  color: var(--ui-action-primary-text);
+  background: var(--ui-action-primary-bg);
 }
 
 .theme-switcher--block {

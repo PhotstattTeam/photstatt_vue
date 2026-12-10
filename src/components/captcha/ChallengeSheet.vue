@@ -165,9 +165,12 @@ onBeforeUnmount(unlockScroll)
 .challenge-sheet__panel {
   position: relative;
   z-index: 1;
-  width: min(36rem, 100%);
-  max-height: min(92vh, 46rem);
-  padding: var(--ui-space-5);
+  display: flex;
+  flex-direction: column;
+  width: min(52rem, 100%);
+  min-height: min(78vh, 48rem);
+  max-height: 88vh;
+  padding: var(--ui-space-6) var(--ui-space-7);
   border-top: var(--ui-border-width-accent) solid var(--ui-color-accent);
   border-right: var(--ui-border-width) solid var(--ui-color-line);
   border-left: var(--ui-border-width) solid var(--ui-color-line);
@@ -204,7 +207,10 @@ onBeforeUnmount(unlockScroll)
 }
 
 .challenge-sheet__body {
-  margin-top: var(--ui-space-4);
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  margin-top: var(--ui-space-5);
 }
 
 .challenge-sheet-enter-active,
@@ -227,8 +233,9 @@ onBeforeUnmount(unlockScroll)
   transform: translateY(100%);
 }
 
-@media (max-width: 480px) {
+@media (max-width: 640px) {
   .challenge-sheet__panel {
+    min-height: 0;
     padding: var(--ui-space-4);
   }
 }

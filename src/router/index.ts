@@ -12,7 +12,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { resolveSafeRedirect } from './redirect'
 
-//注册一期三页路由及兜底重定向
+//注册一期页面路由与兜底重定向
 export const routes: RouteRecordRaw[] = [
   {
     path: '/login',
@@ -56,6 +56,30 @@ export const routes: RouteRecordRaw[] = [
       layout: 'app',
       transitionTitle: 'INSIGHTS',
       transitionDescription: '查看个人计划的完成进度、状态分布与时间统计。',
+    },
+  },
+  {
+    path: '/docs',
+    name: 'docs',
+    component: () => import('@/views/docs.vue'),
+    meta: {
+      public: false,
+      layout: 'docs',
+      transitionGroup: 'docs',
+      transitionTitle: 'DOCS',
+      transitionDescription: '查阅 Photstatt 常用功能的操作步骤与使用说明。',
+    },
+  },
+  {
+    path: '/docs/:slug',
+    name: 'docs-detail',
+    component: () => import('@/views/docs.vue'),
+    meta: {
+      public: false,
+      layout: 'docs',
+      transitionGroup: 'docs',
+      transitionTitle: 'DOCS',
+      transitionDescription: '查阅 Photstatt 常用功能的操作步骤与使用说明。',
     },
   },
   {

@@ -6,7 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { UiConfigProvider, UiMessageProvider } from 'photstatt-ui'
 import { UiDatePicker } from 'photstatt-ui/date-picker'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { LocalPlanRepository } from '@/repositories/local-plan-repository'
 import { writeSession } from '@/utils/session'
@@ -54,6 +54,12 @@ describe('TodoHomeView search and date filter', () => {
   beforeEach(() => {
     window.localStorage.clear()
     writeSession({ email, displayName: '检索测试用户' })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(localTime(2026, 6, 15, 10, 0))
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('hides filter toolbar when account has no plans', async () => {
@@ -111,7 +117,10 @@ describe('TodoHomeView search and date filter', () => {
     //叠加不匹配词条进入无命中空态并一键清空恢复全量
     await searchInput.setValue('不存在的词条')
     expect(wrapper.findAll('.todo-item')).toHaveLength(0)
-    expect(wrapper.text()).toContain('未找到匹配的个人计划')
+    expect(wrapper.text()).toContain('貌似并没有与之相匹配的项目呢')
+    const sticker = wrapper.find('.todo-search-empty .state-character__image')
+    expect(sticker.exists()).toBe(true)
+    expect(sticker.attributes('src')).toBe('/state/NotFound-ren%20.jpg')
 
     const resetBtn = wrapper
       .findAll('button')
@@ -123,5 +132,36 @@ describe('TodoHomeView search and date filter', () => {
     expect(wrapper.findAll('.todo-item')).toHaveLength(3)
     expect(wrapper.find('.todo-list-meta').text()).toContain('按开始时间升序')
     wrapper.unmount()
+  })
+
+  it('upgrades card stripe class and row tags for 24h deadline and overdue plans', async () => {
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '即将截止任务',
+      note: '24 小时内截止',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 18, 0),
+      status: 'in_progress',
+    })
+
+    const deadlineWrapper = await mountTodoHomeView()
+    expect(deadlineWrapper.find('.ui-card--deadline').exists()).toBe(true)
+    expect(deadlineWrapper.find('.todo-item--deadline').exists()).toBe(true)
+    expect(deadlineWrapper.text()).toContain('24h 内截止')
+    deadlineWrapper.unmount()
+
+    await repo.create({
+      title: '已逾期任务',
+      note: '超过结束时间',
+      startAt: localTime(2026, 6, 14, 9, 0),
+      endAt: localTime(2026, 6, 15, 9, 0),
+      status: 'not_started',
+    })
+
+    const overdueWrapper = await mountTodoHomeView()
+    expect(overdueWrapper.find('.ui-card--overdue').exists()).toBe(true)
+    expect(overdueWrapper.find('.todo-item--overdue').exists()).toBe(true)
+    expect(overdueWrapper.text()).toContain('已逾期')
+    overdueWrapper.unmount()
   })
 })

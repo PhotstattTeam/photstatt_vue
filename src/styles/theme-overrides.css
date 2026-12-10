@@ -1,0 +1,10 @@
+/*应用层主题微调入口，核心主题已回迁至组件库*/
+/*二期若需项目专属品牌色覆盖，可在此按需追加。*/
+
+/*统一原生输入框与选择框的微圆角衔接*/
+.ak-input,
+.ak-textarea,
+.ak-select {
+  border-radius: var(--ui-control-radius);
+}
+/*理性蓝、深冷暗色、卡片动态斜纹与按压手感现由 photstatt-ui 原生提供*/

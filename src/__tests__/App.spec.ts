@@ -122,7 +122,38 @@ describe('App shell', () => {
     expect(router.currentRoute.value.path).toBe('/insights')
     expect(wrapper.find('.app-sidebar').exists()).toBe(true)
     expect(wrapper.find('.app-footer .site-links').exists()).toBe(true)
+    expect(wrapper.find('.app-footer a[href="/docs"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('PHOTSTATT / PLAN INSIGHTS')
+    wrapper.unmount()
+  })
+
+  it('uses standalone docs layout without double sidebars and skips transition screen inside docs', async () => {
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/docs')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router],
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.app-sidebar').exists()).toBe(false)
+    expect(wrapper.find('.auth-theme-bar').exists()).toBe(false)
+    expect(wrapper.find('.docs-topbar').exists()).toBe(true)
+    expect(wrapper.find('.docs-sidebar').exists()).toBe(true)
+    expect(wrapper.findAll('.doc-card').length).toBeGreaterThan(0)
+
+    await router.push('/docs/personal-plan-quickstart')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/docs/personal-plan-quickstart')
+    expect(wrapper.find('.ui-transition-screen').exists()).toBe(false)
+    expect(wrapper.find('.doc-reader').exists()).toBe(true)
     wrapper.unmount()
   })
 })

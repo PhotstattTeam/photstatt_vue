@@ -30,6 +30,12 @@ import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
 import { PLAN_STATUS_LABELS, type PlanStatus } from '@/types/TodoConstant'
 import { getPlanInsights, type PlanInsightItem } from '@/utils/plan-insights'
+import {
+  countUrgentPlans,
+  getHighestPlanUrgency,
+  getPlanUrgency,
+  resolveUrgencyCardVariant,
+} from '@/utils/plan-urgency'
 import { formatPlanRange } from '@/utils/time'
 
 //定义计划四态对应的展示语义
@@ -69,8 +75,16 @@ const storageKey = computed(() => {
 })
 //邮箱去空格并转小写，与本地仓储分键规则保持一致
 
-//汇总当前账号下全部统计指标
+//汇总统计指标与卡片紧急度变体
 const insights = computed(() => getPlanInsights(todoStore.plans, insightsNow))
+const urgencyCounts = computed(() => countUrgentPlans(todoStore.plans, insightsNow))
+const highestUrgency = computed(() => getHighestPlanUrgency(todoStore.plans, insightsNow))
+const urgentCardVariant = computed(() => resolveUrgencyCardVariant(highestUrgency.value))
+
+//判断待推进项是否处于临近截止态
+function isDeadlineSoonItem(item: PlanInsightItem): boolean {
+  return !item.overdue && getPlanUrgency(item.plan, insightsNow) === 'deadline_soon'
+}
 
 //计算整体进度条的状态语义
 const completionProgressStatus = computed<ProgressStatus>(() => {
@@ -136,16 +150,16 @@ onMounted(() => {
       <UiSpin :show="todoStore.loading" description="正在加载统计数据...">
         <div class="insights-content">
           <section class="insights__stats" aria-label="核心计划统计">
-            <UiCard size="small">
+            <UiCard size="small" variant="subtle">
               <UiStatistic label="全部计划" :value="insights.summary.totalCount" />
             </UiCard>
-            <UiCard size="small">
+            <UiCard size="small" variant="subtle">
               <UiStatistic label="待处理" :value="insights.summary.pendingCount" />
             </UiCard>
-            <UiCard size="small">
+            <UiCard size="small" variant="subtle">
               <UiStatistic label="已完成" :value="insights.summary.completedCount" />
             </UiCard>
-            <UiCard size="small">
+            <UiCard size="small" variant="subtle">
               <UiStatistic
                 label="完成率"
                 :value="insights.summary.completionRate"
@@ -155,15 +169,19 @@ onMounted(() => {
           </section>
 
           <section class="insights__metadata" aria-label="时间分布与状态分布">
-            <UiCard title="时间分布">
+            <UiCard title="时间分布" :variant="urgentCardVariant">
               <UiText level="support" tag="p" class="insights__card-hint">
-                已延期仅统计未开始与进行中且已过结束时间的计划；今日与未来 7 天按时间段重叠统计；累计排期不含已取消计划。
+                已延期仅统计未开始与进行中且已过结束时间的计划；24 小时内临近截止会以橙色提醒；今日与未来 7 天按时间段重叠统计；累计排期不含已取消计划。
               </UiText>
 
               <div class="insights__time-grid">
                 <div
                   class="insights__time-tile"
-                  :class="{ 'insights__time-tile--overdue': insights.time.overdueCount > 0 }"
+                  :class="{
+                    'insights__time-tile--overdue': insights.time.overdueCount > 0,
+                    'insights__time-tile--deadline':
+                      insights.time.overdueCount === 0 && urgencyCounts.deadlineSoonCount > 0,
+                  }"
                 >
                   <UiStatistic
                     label="已延期"
@@ -173,6 +191,13 @@ onMounted(() => {
                   <div class="insights__tile-footer">
                     <UiTag v-if="insights.time.overdueCount > 0" type="error" size="small">
                       需尽快处理
+                    </UiTag>
+                    <UiTag
+                      v-else-if="urgencyCounts.deadlineSoonCount > 0"
+                      type="warning"
+                      size="small"
+                    >
+                      24h 内截止 {{ urgencyCounts.deadlineSoonCount }} 条
                     </UiTag>
                     <UiText
                       v-if="insights.time.overdueCount > 0"
@@ -301,7 +326,7 @@ onMounted(() => {
               </UiDescriptions>
             </UiCard>
 
-            <UiCard title="待推进计划" class="insights__wide">
+            <UiCard title="待推进计划" class="insights__wide" :variant="urgentCardVariant">
               <template #header-extra>
                 <UiText level="meta" tag="span" class="insights__card-meta">
                   按开始时间升序 · 共 {{ insights.pendingPlans.length }} 条
@@ -313,7 +338,10 @@ onMounted(() => {
                   v-for="item in insights.pendingPlans"
                   :key="item.plan.id"
                   class="insights__plan-row"
-                  :class="{ 'insights__plan-row--overdue': item.overdue }"
+                  :class="{
+                    'insights__plan-row--overdue': item.overdue,
+                    'insights__plan-row--deadline': isDeadlineSoonItem(item),
+                  }"
                 >
                   <div class="insights__plan-head">
                     <UiText tag="p" level="item" class="insights__plan-title">
@@ -324,6 +352,9 @@ onMounted(() => {
                         {{ PLAN_STATUS_LABELS[item.plan.status] }}
                       </UiTag>
                       <UiTag v-if="item.overdue" type="error" size="small">已延期</UiTag>
+                      <UiTag v-else-if="isDeadlineSoonItem(item)" type="warning" size="small">
+                        24h 内截止
+                      </UiTag>
                     </UiFlex>
                   </div>
 
@@ -537,8 +568,18 @@ onMounted(() => {
   background: color-mix(in srgb, var(--ui-color-danger) 8%, var(--ui-surface-subtle));
 }
 
+.insights__time-tile--deadline {
+  border-color: var(--ui-color-warning);
+  border-left-width: var(--ui-border-width-strong);
+  background: color-mix(in srgb, var(--ui-color-warning) 8%, var(--ui-surface-subtle));
+}
+
 :global([data-ui-theme='dark']) .insights__time-tile--overdue {
   background: color-mix(in srgb, var(--ui-color-danger) 14%, var(--ui-surface-subtle));
+}
+
+:global([data-ui-theme='dark']) .insights__time-tile--deadline {
+  background: color-mix(in srgb, var(--ui-color-warning) 14%, var(--ui-surface-subtle));
 }
 
 .insights__tile-footer {
@@ -624,6 +665,11 @@ onMounted(() => {
 .insights__plan-row--overdue {
   padding-left: var(--ui-space-3);
   border-left: var(--ui-border-width-strong) solid var(--ui-color-danger);
+}
+
+.insights__plan-row--deadline {
+  padding-left: var(--ui-space-3);
+  border-left: var(--ui-border-width-strong) solid var(--ui-color-warning);
 }
 
 .insights__plan-head {

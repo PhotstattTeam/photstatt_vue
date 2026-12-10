@@ -4,9 +4,26 @@
 
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { UiDropdown, UiText, useMessage, type DropdownKey, type DropdownOption } from 'photstatt-ui'
+import {
+  UiDropdown,
+  UiText,
+  useMessage,
+  type DropdownKey,
+  type DropdownOption,
+  type FloatingPlacement,
+} from 'photstatt-ui'
 
 import { useAuthStore } from '@/stores/auth'
+
+//声明紧凑顶栏形态配置
+const props = withDefaults(
+  defineProps<{
+    compact?: boolean
+  }>(),
+  {
+    compact: false,
+  },
+)
 
 //定义账号菜单项配置
 const ACCOUNT_MENU_OPTIONS: DropdownOption[] = [
@@ -21,6 +38,12 @@ const router = useRouter()
 const authStore = useAuthStore()
 const message = useMessage()
 const menuOpen = ref(false)
+
+//按展示形态计算下拉菜单弹出方向
+const dropdownPlacement = computed<FloatingPlacement>(() =>
+  props.compact ? 'bottom-end' : 'right-end',
+)
+//侧边栏模式向右弹出，顶栏紧凑模式向下右对齐避免溢出视口
 
 //派生账号主展示名与读屏标签
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
@@ -43,9 +66,9 @@ async function handleSelect(key: DropdownKey): Promise<void> {
 </script>
 
 <template>
-  <div class="account-menu">
+  <div class="account-menu" :class="{ 'account-menu--compact': compact }">
     <UiDropdown
-      placement="right-end"
+      :placement="dropdownPlacement"
       trigger="click"
       size="small"
       :options="ACCOUNT_MENU_OPTIONS"
@@ -56,16 +79,21 @@ async function handleSelect(key: DropdownKey): Promise<void> {
         <button
           type="button"
           class="account-trigger"
-          :class="{ 'account-trigger--open': menuOpen }"
+          :class="{
+            'account-trigger--open': menuOpen,
+            'account-trigger--compact': compact,
+          }"
           :aria-label="triggerAriaLabel"
         >
           <span class="account-trigger__info">
-            <UiText level="meta" tag="span" class="account-trigger__label">当前账号</UiText>
+            <UiText v-if="!compact" level="meta" tag="span" class="account-trigger__label">
+              当前账号
+            </UiText>
             <UiText level="support" tag="span" class="account-trigger__name">
               {{ currentUserName }}
             </UiText>
             <UiText
-              v-if="authStore.currentEmail"
+              v-if="!compact && authStore.currentEmail"
               level="meta"
               tag="span"
               class="account-trigger__email"
@@ -74,9 +102,19 @@ async function handleSelect(key: DropdownKey): Promise<void> {
             </UiText>
           </span>
 
-          <span class="account-trigger__chevron" aria-hidden="true">
+          <span
+            class="account-trigger__chevron"
+            :class="{ 'account-trigger__chevron--down': compact }"
+            aria-hidden="true"
+          >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
-              <path d="M6 3.5L10.5 8L6 12.5" stroke-linecap="square" stroke-linejoin="miter" />
+              <path
+                v-if="compact"
+                d="M3.5 6L8 10.5L12.5 6"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              />
+              <path v-else d="M6 3.5L10.5 8L6 12.5" stroke-linecap="square" stroke-linejoin="miter" />
             </svg>
           </span>
         </button>
@@ -90,9 +128,18 @@ async function handleSelect(key: DropdownKey): Promise<void> {
   width: 100%;
 }
 
+.account-menu--compact {
+  width: auto;
+}
+
 .account-menu :deep(.ui-dropdown-trigger) {
   display: block;
   width: 100%;
+}
+
+.account-menu--compact :deep(.ui-dropdown-trigger) {
+  display: inline-flex;
+  width: auto;
 }
 
 .account-trigger {
@@ -171,10 +218,31 @@ async function handleSelect(key: DropdownKey): Promise<void> {
   height: 100%;
 }
 
+.account-trigger--compact {
+  width: auto;
+  padding: var(--ui-space-1) var(--ui-space-3);
+  border-color: var(--ui-color-line);
+  background: var(--ui-surface-subtle);
+}
+
+.account-trigger--compact .account-trigger__info {
+  flex: 0 1 auto;
+}
+
+.account-trigger--compact .account-trigger__name {
+  white-space: nowrap;
+}
+
 .account-trigger:hover .account-trigger__chevron,
 .account-trigger:focus-visible .account-trigger__chevron,
 .account-trigger--open .account-trigger__chevron {
   color: var(--ui-color-text-on-light);
   transform: translateX(2px);
+}
+
+.account-trigger:hover .account-trigger__chevron--down,
+.account-trigger:focus-visible .account-trigger__chevron--down,
+.account-trigger--open .account-trigger__chevron--down {
+  transform: translateY(1px);
 }
 </style>

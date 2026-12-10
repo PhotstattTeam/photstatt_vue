@@ -84,6 +84,33 @@ describe('router auth guard', () => {
     expect(authedRouter.currentRoute.value.meta.transitionTitle).toBe('INSIGHTS')
   })
 
+  it('protects /docs and /docs/:slug behind auth guard and applies docs layout', async () => {
+    const guestRouter = createTestRouter()
+
+    await guestRouter.push('/docs/personal-plan-quickstart')
+    await guestRouter.isReady()
+
+    expect(guestRouter.currentRoute.value.path).toBe('/login')
+    expect(guestRouter.currentRoute.value.query.redirect).toBe('/docs/personal-plan-quickstart')
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    setActivePinia(createPinia())
+    const authedRouter = createTestRouter()
+
+    await authedRouter.push('/docs')
+    await authedRouter.isReady()
+
+    expect(authedRouter.currentRoute.value.path).toBe('/docs')
+    expect(authedRouter.currentRoute.value.name).toBe('docs')
+    expect(authedRouter.currentRoute.value.meta.layout).toBe('docs')
+    expect(authedRouter.currentRoute.value.meta.transitionGroup).toBe('docs')
+
+    await authedRouter.push('/docs/personal-plan-quickstart')
+    expect(authedRouter.currentRoute.value.name).toBe('docs-detail')
+    expect(authedRouter.currentRoute.value.meta.layout).toBe('docs')
+    expect(authedRouter.currentRoute.value.meta.transitionGroup).toBe('docs')
+  })
+
   it('allows unauthenticated access to /login and /register', async () => {
     const router = createTestRouter()
 
