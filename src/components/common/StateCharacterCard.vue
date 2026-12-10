@@ -1,6 +1,6 @@
 <script setup lang="ts">
-//带柔光氛围与破框扩展能力的状态人物容器
-//二期替换透明底立绘时，将 spriteMode 改为 cutout 即可。
+//带柔光氛围与破框效果的透明人物状态容器
+//二期新增带背景图时，可传 spriteMode="framed" 切换。
 
 import { computed } from 'vue'
 import { UiText, UiTitle } from 'photstatt-ui'
@@ -34,7 +34,7 @@ const props = withDefaults(
     imageSrc: undefined,
     imageAlt: undefined,
     tone: undefined,
-    spriteMode: 'framed',
+    spriteMode: 'cutout',
   },
 )
 
@@ -97,15 +97,15 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
   justify-content: center;
   padding: var(--ui-space-7) var(--ui-space-4);
   overflow: hidden;
-  border: var(--ui-border-width) solid var(--ui-color-line-soft);
+  border: var(--ui-border-width) solid var(--ui-color-line);
   border-radius: 0;
   background: var(--ui-surface-subtle);
 }
 
 .state-character--cutout {
   overflow: visible;
-  margin-top: 1.25rem;
-  padding-top: var(--ui-space-5);
+  margin-top: 2.75rem;
+  padding: var(--ui-space-4) var(--ui-space-5) var(--ui-space-6);
 }
 
 .state-character--tone-accent {
@@ -123,21 +123,22 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
 .state-character__glow {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   pointer-events: none;
   background: radial-gradient(
-    circle at 50% 34%,
-    color-mix(in srgb, var(--state-glow-color) 11%, transparent) 0%,
-    color-mix(in srgb, var(--state-glow-color) 4%, transparent) 42%,
-    transparent 74%
+    ellipse 62% 58% at 50% 24%,
+    color-mix(in srgb, var(--state-glow-color) 13%, transparent) 0%,
+    color-mix(in srgb, var(--state-glow-color) 4%, transparent) 48%,
+    transparent 76%
   );
 }
 
 :global([data-ui-theme='dark']) .state-character__glow {
   background: radial-gradient(
-    circle at 50% 34%,
-    color-mix(in srgb, var(--state-glow-color) 17%, transparent) 0%,
-    color-mix(in srgb, var(--state-glow-color) 6%, transparent) 44%,
-    transparent 76%
+    ellipse 62% 58% at 50% 24%,
+    color-mix(in srgb, var(--state-glow-color) 20%, transparent) 0%,
+    color-mix(in srgb, var(--state-glow-color) 7%, transparent) 50%,
+    transparent 78%
   );
 }
 
@@ -180,15 +181,48 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
 }
 
 .state-character--cutout .state-character__media {
-  margin-top: -2.25rem;
+  position: relative;
+  flex-direction: column;
+  margin-top: -3.75rem;
+}
+
+.state-character--cutout .state-character__media::after {
+  content: '';
+  display: block;
+  width: min(14rem, 78vw);
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ui-color-line-strong) 22%,
+    var(--ui-color-line-strong) 78%,
+    transparent 100%
+  );
 }
 
 .state-character--cutout .state-character__image {
   display: block;
-  width: 9.75rem;
-  height: 9.75rem;
+  width: 11.5rem;
+  height: auto;
+  max-height: 11.5rem;
   object-fit: contain;
-  filter: drop-shadow(0 12px 22px color-mix(in srgb, #000 22%, transparent));
+  object-position: bottom center;
+  filter: drop-shadow(0 10px 18px color-mix(in srgb, #000 18%, transparent));
+  transition: transform var(--ui-motion-base) var(--ui-ease-standard);
+}
+
+:global([data-ui-theme='dark']) .state-character--cutout .state-character__image {
+  filter: drop-shadow(0 12px 24px color-mix(in srgb, #000 48%, transparent));
+}
+
+.state-character--cutout:hover .state-character__image {
+  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .state-character--cutout:hover .state-character__image {
+    transform: none;
+  }
 }
 
 .state-character__copy {

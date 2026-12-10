@@ -7,9 +7,9 @@ import { describe, expect, it } from 'vitest'
 
 import StateCharacterCard from '../StateCharacterCard.vue'
 
-//验证内框与破框双模式渲染
+//验证破框默认态与内框兼容模式渲染
 describe('StateCharacterCard', () => {
-  it('renders framed mode with encoded state artwork, ambient glow and actions slot', () => {
+  it('defaults to cutout pop-out mode with PNG state artwork, ambient glow and actions slot', () => {
     const Host = defineComponent({
       setup() {
         return () =>
@@ -31,25 +31,25 @@ describe('StateCharacterCard', () => {
     })
 
     const wrapper = mount(Host)
-    expect(wrapper.find('.state-character--framed').exists()).toBe(true)
+    expect(wrapper.find('.state-character--cutout').exists()).toBe(true)
     expect(wrapper.find('.state-character--tone-accent').exists()).toBe(true)
     expect(wrapper.find('.state-character__glow').exists()).toBe(true)
     expect(wrapper.find('.state-character__image').attributes('src')).toBe(
-      '/state/NotFound-ren%20.jpg',
+      '/state/NotFound-ren.png',
     )
     expect(wrapper.text()).toContain('貌似并没有与之相匹配的项目呢')
     expect(wrapper.find('.test-action').text()).toBe('清空筛选')
     wrapper.unmount()
   })
 
-  it('supports cutout pop-out mode and custom sprite override for transparent PNGs', () => {
+  it('supports framed fallback mode and custom sprite override', () => {
     const Host = defineComponent({
       setup() {
         return () =>
           h(UiConfigProvider, { theme: 'dark', locale: 'zh-CN' }, () =>
             h(StateCharacterCard, {
               state: 'internal_server_error',
-              spriteMode: 'cutout',
+              spriteMode: 'framed',
               imageSrc: '/state/custom-mascot.png',
               tone: 'danger',
             }),
@@ -58,7 +58,7 @@ describe('StateCharacterCard', () => {
     })
 
     const wrapper = mount(Host)
-    expect(wrapper.find('.state-character--cutout').exists()).toBe(true)
+    expect(wrapper.find('.state-character--framed').exists()).toBe(true)
     expect(wrapper.find('.state-character--tone-danger').exists()).toBe(true)
     expect(wrapper.find('.state-character__image').attributes('src')).toBe(
       '/state/custom-mascot.png',

@@ -118,9 +118,10 @@ describe('TodoHomeView search and date filter', () => {
     await searchInput.setValue('不存在的词条')
     expect(wrapper.findAll('.todo-item')).toHaveLength(0)
     expect(wrapper.text()).toContain('貌似并没有与之相匹配的项目呢')
+    expect(wrapper.find('.ui-card--popout').exists()).toBe(true)
     const sticker = wrapper.find('.todo-search-empty .state-character__image')
     expect(sticker.exists()).toBe(true)
-    expect(sticker.attributes('src')).toBe('/state/NotFound-ren%20.jpg')
+    expect(sticker.attributes('src')).toBe('/state/NotFound-ren.png')
 
     const resetBtn = wrapper
       .findAll('button')

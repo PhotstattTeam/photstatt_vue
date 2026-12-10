@@ -119,8 +119,9 @@ describe('docs.vue', () => {
 
     expect(wrapper.find('.docs-not-found').exists()).toBe(true)
     expect(wrapper.text()).toContain('未找到该文档')
+    expect(wrapper.find('.docs-not-found .state-character--cutout').exists()).toBe(true)
     expect(wrapper.find('.docs-not-found .state-character__image').attributes('src')).toBe(
-      '/state/NotFound-ren%20.jpg',
+      '/state/NotFound-ren.png',
     )
 
     const returnButton = wrapper

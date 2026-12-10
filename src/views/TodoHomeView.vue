@@ -85,6 +85,9 @@ const listUrgency = computed<PlanUrgency>(() =>
   getHighestPlanUrgency(todoStore.plans, urgencyNow.value),
 )
 const listCardVariant = computed(() => resolveUrgencyCardVariant(listUrgency.value))
+const isSearchEmpty = computed(
+  () => !todoStore.loading && todoStore.plans.length > 0 && filteredPlans.value.length === 0,
+)
 
 //计算单条计划的紧急度级别
 function getRowUrgency(plan: PersonalPlan): PlanUrgency {
@@ -229,7 +232,7 @@ async function confirmDelete(): Promise<void> {
         </div>
       </section>
 
-      <UiCard title="个人计划清单" :variant="listCardVariant">
+      <UiCard title="个人计划清单" :variant="listCardVariant" :popout="isSearchEmpty">
         <template #header-extra>
           <UiText level="meta" tag="span" class="todo-list-meta">
             <template v-if="isFiltering">

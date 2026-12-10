@@ -38,7 +38,7 @@ export interface ResolvedStateArtwork extends StateArtworkMeta {
 export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   not_found: {
     key: 'not_found',
-    filename: 'NotFound-ren .jpg',
+    filename: 'NotFound-ren.png',
     httpStatus: 404,
     defaultTitle: '未找到对应内容',
     defaultDescription: '貌似并没有与之相匹配的项目呢',
@@ -47,7 +47,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   access_denied: {
     key: 'access_denied',
-    filename: 'Access-ren.jpg',
+    filename: 'Access-ren.png',
     httpStatus: 403,
     defaultTitle: '暂无访问权限',
     defaultDescription: '当前账号无权查看该页面或资源。',
@@ -56,7 +56,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   gone: {
     key: 'gone',
-    filename: 'gone-ren.jpg',
+    filename: 'gone-ren.png',
     httpStatus: 410,
     defaultTitle: '内容已失效',
     defaultDescription: '目标资源已被永久移除，无法继续访问。',
@@ -65,7 +65,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   illegal_action: {
     key: 'illegal_action',
-    filename: 'illegalAction-ren.jpg',
+    filename: 'illegalAction-ren.png',
     httpStatus: 400,
     defaultTitle: '请求操作无效',
     defaultDescription: '当前提交的参数或操作不符合规则，请检查后重试。',
@@ -74,7 +74,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   internal_server_error: {
     key: 'internal_server_error',
-    filename: 'InternalServerError-ren.jpg',
+    filename: 'InternalServerError-ren.png',
     httpStatus: 500,
     defaultTitle: '服务暂时开小差了',
     defaultDescription: '加载内容时发生异常，请稍后刷新重试。',
@@ -83,7 +83,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   request_timeout: {
     key: 'request_timeout',
-    filename: 'RequestTimeout-ren.jpg',
+    filename: 'RequestTimeout-ren.png',
     httpStatus: 408,
     defaultTitle: '请求等待超时',
     defaultDescription: '当前响应时间较长，请检查网络后重新尝试。',
@@ -92,7 +92,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   too_many_requests: {
     key: 'too_many_requests',
-    filename: 'TooManyRequests-ren.jpg',
+    filename: 'TooManyRequests-ren.png',
     httpStatus: 429,
     defaultTitle: '操作过于频繁',
     defaultDescription: '请求频率已达上限，请稍作休息后再试。',
@@ -100,7 +100,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
     tone: 'warning',
   },
 }
-//保留 NotFound-ren .jpg 原文件名并在拼装地址时编码，避免直接改动磁盘资源
+//全部七张均为透明底 PNG 立绘，统一配合 StateCharacterCard 破框模式展示
 
 //规范化静态资源基础路径
 function normalizeBaseUrl(raw?: string): string {
