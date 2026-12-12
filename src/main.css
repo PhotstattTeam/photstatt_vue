@@ -25,7 +25,8 @@ body,
 
   body,
   .app-sidebar,
-  .docs-sidebar__panel {
+  .docs-sidebar__panel,
+  .docs-toc__panel {
     scrollbar-width: thin;
     scrollbar-color: var(--ui-color-line-strong) transparent;
   }

@@ -1,7 +1,9 @@
 //扩展 Vue Router 的路由元信息类型
-//二期新增页面元信息字段可直接在此扩展
+//二期新增页面权限点或菜单字段时在此扩展。
 
 import 'vue-router'
+
+import type { SystemRole } from '@/types/Account'
 
 //定义壳层布局模式类型
 export type RouteLayout = 'auth' | 'app' | 'docs'
@@ -10,6 +12,7 @@ export type RouteLayout = 'auth' | 'app' | 'docs'
 declare module 'vue-router' {
   interface RouteMeta {
     public?: boolean
+    roles?: readonly SystemRole[]
     layout?: RouteLayout
     transitionGroup?: string
     transitionTitle?: string

@@ -27,10 +27,12 @@ const LINK_ITEMS: readonly SiteLinkItem[] = [
   {
     key: 'navigation',
     label: '导航页面',
+    to: '/navigation',
   },
   {
     key: 'friends',
     label: '友情链接',
+    to: '/friends',
   },
   {
     key: 'api',

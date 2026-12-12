@@ -1,6 +1,6 @@
 <script setup lang="ts">
-//帮助文档中心主页面：目录侧栏、大卡片与阅读态
-//二期接后端文档接口时，仅替换默认仓储注入即可。
+//帮助文档中心：目录、列表、阅读与权限校验
+//二期接入后端文档接口时仅替换默认仓储。
 
 import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
@@ -21,40 +21,51 @@ import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
 import DocArticleReader from '@/components/docs/DocArticleReader.vue'
 import DocCard from '@/components/docs/DocCard.vue'
 import DocSidebar from '@/components/docs/DocSidebar.vue'
-import type { DocsRepository } from '@/repositories/docs-repository'
-import { localDocsRepository } from '@/repositories/local-docs-repository'
+import DocToc from '@/components/docs/DocToc.vue'
+import { DocsRepositoryError, type DocsRepository } from '@/repositories/docs-repository'
+import { DOC_ASSETS, localDocsRepository } from '@/repositories/local-docs-repository'
+import { useAuthStore } from '@/stores/auth'
 import type { DocArticle, DocCategory, DocCategoryId } from '@/types/Docs'
 import {
   filterDocArticlesByCategory,
   getAdjacentDocArticles,
   isDocCategoryId,
 } from '@/utils/docs'
+import { renderMarkdownWithToc, type RenderedMarkdownResult } from '@/utils/markdown'
 
 //显式声明多词组件名以满足 lint 约束
 defineOptions({
   name: 'DocsPage',
 })
 
-//支持测试或二期注入自定义文档仓储
+//支持测试或二期注入自定义文档仓储与图片资源映射
 const props = withDefaults(
   defineProps<{
     repository?: DocsRepository
+    assets?: Readonly<Record<string, string>>
   }>(),
   {
     repository: () => localDocsRepository,
+    assets: undefined,
   },
 )
 
-//初始化路由实例
+//初始化路由与认证状态
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 
-//维护文档分类、文章列表与加载状态
+//维护文档分类、文章列表与访问校验状态
 const categories = ref<DocCategory[]>([])
 const articles = ref<DocArticle[]>([])
 const loading = ref(true)
 const loadError = ref('')
+const accessDenied = ref(false)
+const accessDeniedMessage = ref('')
+const checkingAccess = ref(false)
 const expandedCategories = ref<DocCategoryId[]>([])
+let accessCheckSeq = 0
+//accessCheckSeq 用于作废过期的异步权限探查，避免切页后状态错乱
 
 //解析路由文章标识与分类
 const activeSlug = computed(() =>
@@ -75,11 +86,29 @@ const categoryMap = computed<Record<string, DocCategory>>(() => {
   return map
 })
 
-//计算当前打开的文档实体与相邻篇信息
+//计算当前打开的文档实体、预渲染结果与相邻篇信息
 const activeArticle = computed<DocArticle | null>(() => {
   if (!activeSlug.value) return null
   return articles.value.find((item) => item.slug === activeSlug.value) ?? null
 })
+
+const renderedArticle = computed<RenderedMarkdownResult>(() => {
+  if (!activeArticle.value) {
+    return { html: '', headings: [] }
+  }
+  return renderMarkdownWithToc(activeArticle.value.content, {
+    sourcePath: activeArticle.value.sourcePath,
+    assets: props.assets ?? DOC_ASSETS,
+  })
+})
+
+const showToc = computed(
+  () =>
+    !loading.value &&
+    !loadError.value &&
+    Boolean(activeSlug.value && activeArticle.value) &&
+    renderedArticle.value.headings.length > 0,
+)
 
 const adjacentArticles = computed(() =>
   activeArticle.value
@@ -125,7 +154,10 @@ const breadcrumbItems = computed<BreadcrumbItemOption[]>(() => {
   }
 
   if (activeSlug.value && !loading.value) {
-    items.push({ key: 'not-found', label: '文档不存在' })
+    items.push({
+      key: accessDenied.value ? 'access-denied' : 'not-found',
+      label: accessDenied.value ? '暂无访问权限' : '文档不存在',
+    })
     return items
   }
 
@@ -146,14 +178,46 @@ function ensureCategoryExpanded(categoryId: DocCategoryId): void {
   }
 }
 
-//从文档仓储加载分类与全部文章
+//核验未命中可见列表的 slug 是无权访问还是不存在
+async function verifyHiddenSlugAccess(): Promise<void> {
+  const seq = ++accessCheckSeq
+  accessDenied.value = false
+  accessDeniedMessage.value = ''
+
+  if (!activeSlug.value || activeArticle.value || loadError.value) {
+    checkingAccess.value = false
+    return
+  }
+
+  checkingAccess.value = true
+  try {
+    await props.repository.getArticleBySlug(activeSlug.value, {
+      role: authStore.systemRole,
+    })
+  } catch (error) {
+    if (seq !== accessCheckSeq) return
+    if (error instanceof DocsRepositoryError && error.code === 'FORBIDDEN') {
+      accessDenied.value = true
+      accessDeniedMessage.value = error.message.trim()
+    }
+  } finally {
+    if (seq === accessCheckSeq) {
+      checkingAccess.value = false
+    }
+  }
+}
+//优先展示仓储返回的具体拒绝原因，空串时回退页面默认文案
+
+//从文档仓储按当前用户角色加载分类与可见文章
 async function loadDocs(): Promise<void> {
   loading.value = true
   loadError.value = ''
+  accessDenied.value = false
+  accessDeniedMessage.value = ''
   try {
     const [nextCategories, nextArticles] = await Promise.all([
       props.repository.listCategories(),
-      props.repository.listArticles(),
+      props.repository.listArticles({ role: authStore.systemRole }),
     ])
     categories.value = nextCategories
     articles.value = nextArticles
@@ -163,8 +227,13 @@ async function loadDocs(): Promise<void> {
     } else if (activeCategoryId.value) {
       ensureCategoryExpanded(activeCategoryId.value)
     }
+
+    await verifyHiddenSlugAccess()
   } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '加载帮助文档失败，请稍后重试'
+    loadError.value =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : '加载帮助文档失败，请稍后重试X_X'
   } finally {
     loading.value = false
   }
@@ -204,16 +273,23 @@ function handleBackToList(): void {
   void router.push('/docs')
 }
 
-//随路由变化自动展开目录
-watch([activeArticle, activeCategoryId], ([article, categoryId]) => {
+//随路由变化自动展开目录并复核访问权限
+watch([activeArticle, activeCategoryId, activeSlug], ([article, categoryId]) => {
   if (article) {
     ensureCategoryExpanded(article.categoryId)
-    return
-  }
-  if (categoryId) {
+  } else if (categoryId) {
     ensureCategoryExpanded(categoryId)
   }
+  void verifyHiddenSlugAccess()
 })
+
+//系统角色切换时重新拉取可见文档列表
+watch(
+  () => authStore.systemRole,
+  () => {
+    void loadDocs()
+  },
+)
 
 //挂载后拉取文档列表
 onMounted(() => {
@@ -223,7 +299,7 @@ onMounted(() => {
 
 <template>
   <UiPage class="docs-page-root">
-    <div class="docs-page">
+    <div class="docs-page" :class="{ 'docs-page--with-toc': showToc }">
       <header class="docs-topbar">
         <div class="docs-topbar__left">
           <UiBreadcrumb :items="breadcrumbItems" separator=">">
@@ -249,7 +325,7 @@ onMounted(() => {
         </div>
       </header>
 
-      <div class="docs-workspace">
+      <div class="docs-workspace" :class="{ 'docs-workspace--with-toc': showToc }">
         <DocSidebar
           :categories="categories"
           :articles="articles"
@@ -266,7 +342,7 @@ onMounted(() => {
               <StateCharacterCard
                 state="internal_server_error"
                 eyebrow="LOAD ERROR"
-                title="文档加载失败"
+                title="文档加载失败QAQ"
                 :description="loadError"
               >
                 <template #actions>
@@ -283,16 +359,44 @@ onMounted(() => {
                   :article="activeArticle"
                   :category-label="getCategoryLabel(activeArticle.categoryId)"
                   :adjacent="adjacentArticles"
+                  :rendered-html="renderedArticle.html"
+                  :assets="props.assets"
                   @back="handleBackToList"
                 />
               </div>
 
-              <div v-else-if="activeSlug && !loading" key="doc-not-found" class="docs-not-found">
+              <div
+                v-else-if="activeSlug && !loading && !checkingAccess && accessDenied"
+                key="doc-access-denied"
+                class="docs-access-denied"
+              >
+                <StateCharacterCard
+                  state="illegal_action"
+                  eyebrow="403 / ACCESS DENIED"
+                  title="暂无访问权限呢喵"
+                  :description="
+                    accessDeniedMessage ||
+                    '该文档仅限管理员查看，如果你认为自己需要访问，请联系管理员。'
+                  "
+                >
+                  <template #actions>
+                    <UiButton attr-type="button" type="primary" @click="handleSelectRoot">
+                      返回帮助文档
+                    </UiButton>
+                  </template>
+                </StateCharacterCard>
+              </div>
+
+              <div
+                v-else-if="activeSlug && !loading && !checkingAccess"
+                key="doc-not-found"
+                class="docs-not-found"
+              >
                 <StateCharacterCard
                   state="not_found"
                   eyebrow="404 / NOT FOUND"
-                  title="未找到该文档"
-                  description="貌似并没有与之相匹配的项目呢，请返回帮助文档目录继续查阅。"
+                  title="未找到该文档>_<"
+                  description="貌似并没有与之相匹配的项目呢，请返回帮助文档目录继续查阅=_="
                 >
                   <template #actions>
                     <UiButton attr-type="button" type="primary" @click="handleSelectRoot">
@@ -331,8 +435,12 @@ onMounted(() => {
                 </div>
 
                 <div v-else class="docs-empty-panel">
-                  <UiEmpty description="当前分类下暂无可查阅的文档">
-                    <template #extra>
+                  <UiEmpty
+                    :description="
+                      activeCategoryId ? '当前分类下暂无可查阅的文档' : '当前暂无可查阅的帮助文档'
+                    "
+                  >
+                    <template v-if="activeCategoryId" #extra>
                       <UiButton attr-type="button" secondary @click="handleSelectRoot">
                         查看全部文档
                       </UiButton>
@@ -343,6 +451,8 @@ onMounted(() => {
             </Transition>
           </UiSpin>
         </section>
+
+        <DocToc v-if="showToc" :headings="renderedArticle.headings" />
       </div>
     </div>
   </UiPage>
@@ -362,6 +472,10 @@ onMounted(() => {
   width: min(76rem, 100%);
   margin: 0 auto;
   padding: var(--ui-space-5) var(--ui-space-5) var(--ui-space-8);
+}
+
+.docs-page--with-toc {
+  width: min(90rem, 100%);
 }
 
 .docs-topbar {
@@ -441,6 +555,10 @@ onMounted(() => {
   align-items: start;
 }
 
+.docs-workspace--with-toc {
+  grid-template-columns: 16rem minmax(0, 1fr) 15.5rem;
+}
+
 .docs-content {
   min-width: 0;
 }
@@ -497,6 +615,7 @@ onMounted(() => {
 }
 
 .docs-not-found,
+.docs-access-denied,
 .docs-error-panel {
   background: var(--ui-color-paper);
 }
@@ -518,8 +637,19 @@ onMounted(() => {
   transform: translateY(-4px);
 }
 
+@media (max-width: 1120px) {
+  .docs-workspace--with-toc {
+    grid-template-columns: 16rem minmax(0, 1fr);
+  }
+
+  .docs-workspace--with-toc :deep(.docs-toc) {
+    display: none;
+  }
+}
+
 @media (max-width: 960px) {
-  .docs-workspace {
+  .docs-workspace,
+  .docs-workspace--with-toc {
     grid-template-columns: 14.5rem minmax(0, 1fr);
     gap: var(--ui-space-4);
   }
@@ -534,7 +664,8 @@ onMounted(() => {
     position: static;
   }
 
-  .docs-workspace {
+  .docs-workspace,
+  .docs-workspace--with-toc {
     grid-template-columns: 1fr;
     gap: var(--ui-space-4);
   }

@@ -296,7 +296,6 @@ async function confirmDelete(): Promise<void> {
             v-else-if="!todoStore.loading && filteredPlans.length === 0"
             class="todo-search-empty"
             state="not_found"
-            description="貌似并没有与之相匹配的项目呢"
             image-alt="未找到匹配项目表情包"
           >
             <template #actions>

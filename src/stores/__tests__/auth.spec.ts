@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
   ACCOUNTS_STORAGE_KEY,
+  ADMIN_ACCOUNT,
   DEMO_ACCOUNT,
   LocalAccountRepository,
 } from '@/repositories/local-account-repository'
@@ -54,9 +55,11 @@ describe('AuthStore', () => {
     expect(auth.session).toEqual({
       email: 'saved@example.com',
       displayName: 'Saved User',
+      systemRole: 'user',
     })
     expect(auth.currentEmail).toBe('saved@example.com')
     expect(auth.displayName).toBe('Saved User')
+    expect(auth.isAdmin).toBe(false)
   })
 
   it('starts unauthenticated when session JSON is missing or corrupted', () => {
@@ -80,6 +83,7 @@ describe('AuthStore', () => {
     expect(session).toEqual({
       email: 'alice@example.com',
       displayName: 'Alice',
+      systemRole: 'user',
     })
     expect(auth.isAuthenticated).toBe(true)
     expect(auth.loading).toBe(false)
@@ -193,8 +197,20 @@ describe('AuthStore', () => {
     expect(demoSession).toEqual({
       email: DEMO_ACCOUNT.email,
       displayName: DEMO_ACCOUNT.displayName,
+      systemRole: 'user',
     })
     expect(auth.isAuthenticated).toBe(true)
+    expect(auth.isAdmin).toBe(false)
+
+    auth.logout()
+    const adminSession = await auth.login('575026356@qq.com', 'zxy080714')
+    expect(adminSession).toEqual({
+      email: ADMIN_ACCOUNT.email,
+      displayName: ADMIN_ACCOUNT.displayName,
+      systemRole: 'admin',
+    })
+    expect(auth.isAdmin).toBe(true)
+    expect(auth.hasRole(['admin'])).toBe(true)
 
     auth.logout()
     await auth.register({
@@ -208,6 +224,7 @@ describe('AuthStore', () => {
     expect(bobSession).toEqual({
       email: 'bob@example.com',
       displayName: 'Bob',
+      systemRole: 'user',
     })
   })
 

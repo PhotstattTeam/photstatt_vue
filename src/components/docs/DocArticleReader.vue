@@ -1,31 +1,49 @@
 <script setup lang="ts">
-//单篇帮助文档正文阅读器与相邻篇导航
-//二期新增目录大纲时，可在此接入 UiAnchor。
+//单篇 Markdown 帮助文档阅读器与导航
+//二期接后端文档时保持渲染与权限标签不变。
 
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { UiButton, UiDivider, UiTag, UiText, UiTitle } from 'photstatt-ui'
 
+import { DOC_ASSETS } from '@/repositories/local-docs-repository'
 import type { DocArticle } from '@/types/Docs'
 import { countArticleWords, type AdjacentDocArticles } from '@/utils/docs'
+import { renderMarkdown } from '@/utils/markdown'
 import DocCoverArtwork from './DocCoverArtwork.vue'
 
-//声明当前文档、分类与相邻篇入参
-const props = defineProps<{
-  article: DocArticle
-  categoryLabel: string
-  adjacent: AdjacentDocArticles
-}>()
+//声明当前文档、分类、相邻篇、可选预渲染 HTML 与图片资源映射入参
+const props = withDefaults(
+  defineProps<{
+    article: DocArticle
+    categoryLabel: string
+    adjacent: AdjacentDocArticles
+    renderedHtml?: string
+    assets?: Readonly<Record<string, string>>
+  }>(),
+  {
+    renderedHtml: undefined,
+    assets: () => DOC_ASSETS,
+  },
+)
 
 //声明返回列表事件
 const emit = defineEmits<{
   (e: 'back'): void
 }>()
 
-//派生正文字数与封面角标
+//派生正文字数、封面角标与净化后的 Markdown HTML
 const wordCount = computed(() => countArticleWords(props.article))
 const coverEyebrow = computed(() =>
   props.article.pinned ? `${props.categoryLabel} · 置顶` : props.categoryLabel,
+)
+const resolvedHtml = computed(
+  () =>
+    props.renderedHtml ??
+    renderMarkdown(props.article.content, {
+      sourcePath: props.article.sourcePath,
+      assets: props.assets,
+    }),
 )
 </script>
 
@@ -38,6 +56,7 @@ const coverEyebrow = computed(() =>
 
       <div class="doc-reader__tags">
         <UiTag size="small" type="info">{{ categoryLabel }}</UiTag>
+        <UiTag v-if="article.visibility === 'admin'" size="small" type="warning">仅管理员</UiTag>
         <UiTag v-if="article.pinned" size="small" type="warning">置顶</UiTag>
       </div>
     </div>
@@ -93,43 +112,7 @@ const coverEyebrow = computed(() =>
       />
     </div>
 
-    <div class="doc-reader__blocks">
-      <template v-for="(block, index) in article.blocks" :key="index">
-        <UiTitle v-if="block.type === 'heading'" level="section" tag="h2" class="doc-reader__heading">
-          {{ block.text }}
-        </UiTitle>
-
-        <UiText v-else-if="block.type === 'paragraph'" level="body" tag="p" class="doc-reader__p">
-          {{ block.text }}
-        </UiText>
-
-        <ul v-else-if="block.type === 'list'" class="doc-reader__list">
-          <li v-for="(item, itemIndex) in block.items" :key="itemIndex" class="doc-reader__li">
-            <UiText level="body" tag="span">{{ item }}</UiText>
-          </li>
-        </ul>
-
-        <section
-          v-else-if="block.type === 'callout'"
-          class="doc-reader__callout"
-          :class="`doc-reader__callout--${block.tone}`"
-        >
-          <UiText level="support" tag="p" class="doc-reader__callout-title">
-            {{ block.title }}
-          </UiText>
-          <UiText level="body" tag="p" class="doc-reader__callout-text">
-            {{ block.text }}
-          </UiText>
-        </section>
-
-        <div v-else-if="block.type === 'code'" class="doc-reader__code-wrap">
-          <UiText v-if="block.label" level="meta" tag="p" class="doc-reader__code-label">
-            {{ block.label }}
-          </UiText>
-          <pre class="doc-reader__code"><code>{{ block.content }}</code></pre>
-        </div>
-      </template>
-    </div>
+    <div class="doc-reader__markdown" v-html="resolvedHtml" />
 
     <UiDivider />
 
@@ -219,95 +202,111 @@ const coverEyebrow = computed(() =>
   color: var(--ui-color-accent);
 }
 
-.doc-reader__blocks {
+.doc-reader__markdown {
   display: flex;
   flex-direction: column;
   gap: var(--ui-space-4);
+  color: var(--ui-color-muted-strong);
+  line-height: 1.8;
+  word-break: break-word;
 }
 
-.doc-reader__heading {
+.doc-reader__markdown :deep(h1),
+.doc-reader__markdown :deep(h2),
+.doc-reader__markdown :deep(h3),
+.doc-reader__markdown :deep(h4) {
   margin: var(--ui-space-2) 0 0;
-  padding-bottom: var(--ui-space-2);
   color: var(--ui-color-text-on-light);
+  font-weight: 600;
+  line-height: 1.35;
+  scroll-margin-top: 5.5rem;
+}
+
+.doc-reader__markdown :deep(h1) {
+  font-size: 1.5rem;
+  padding-bottom: var(--ui-space-2);
+  border-bottom: var(--ui-border-width) solid var(--ui-color-line);
+}
+
+.doc-reader__markdown :deep(h2) {
+  font-size: 1.25rem;
+  padding-bottom: var(--ui-space-2);
   border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
 }
 
-.doc-reader__p {
-  margin: 0;
-  color: var(--ui-color-muted-strong);
-  line-height: 1.8;
+.doc-reader__markdown :deep(h3) {
+  font-size: 1.075rem;
 }
 
-.doc-reader__list {
+.doc-reader__markdown :deep(h4) {
+  font-size: 0.975rem;
+}
+
+.doc-reader__markdown :deep(p) {
+  margin: 0;
+}
+
+.doc-reader__markdown :deep(ul),
+.doc-reader__markdown :deep(ol) {
   display: flex;
   flex-direction: column;
   gap: var(--ui-space-2);
   margin: 0;
   padding-left: var(--ui-space-5);
-  color: var(--ui-color-muted-strong);
 }
 
-.doc-reader__li {
+.doc-reader__markdown :deep(li) {
   line-height: 1.75;
 }
 
-.doc-reader__li::marker {
+.doc-reader__markdown :deep(li::marker) {
   color: var(--ui-color-accent);
 }
 
-.doc-reader__callout {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-4);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-left-width: var(--ui-border-width-strong);
-  border-radius: var(--ui-radius);
-  background: var(--ui-surface-subtle);
-}
-
-.doc-reader__callout--info {
-  border-left-color: var(--ui-color-accent);
-  background: color-mix(in srgb, var(--ui-color-accent) 7%, var(--ui-surface-subtle));
-}
-
-.doc-reader__callout--warning {
-  border-left-color: var(--ui-color-danger);
-  background: color-mix(in srgb, var(--ui-color-danger) 8%, var(--ui-surface-subtle));
-}
-
-:global([data-ui-theme='dark']) .doc-reader__callout--info {
-  background: color-mix(in srgb, var(--ui-color-accent) 14%, var(--ui-surface-subtle));
-}
-
-:global([data-ui-theme='dark']) .doc-reader__callout--warning {
-  background: color-mix(in srgb, var(--ui-color-danger) 14%, var(--ui-surface-subtle));
-}
-
-.doc-reader__callout-title {
-  margin: 0;
+.doc-reader__markdown :deep(strong) {
   color: var(--ui-color-text-on-light);
   font-weight: 600;
 }
 
-.doc-reader__callout-text {
-  margin: 0;
-  color: var(--ui-color-muted-strong);
-  line-height: 1.75;
+.doc-reader__markdown :deep(a) {
+  color: var(--ui-color-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-.doc-reader__code-wrap {
+.doc-reader__markdown :deep(a:hover) {
+  opacity: 0.85;
+}
+
+.doc-reader__markdown :deep(blockquote) {
   display: flex;
   flex-direction: column;
   gap: var(--ui-space-2);
-}
-
-.doc-reader__code-label {
   margin: 0;
-  color: var(--ui-color-muted);
+  padding: var(--ui-space-4);
+  border: var(--ui-border-width) solid var(--ui-color-line);
+  border-left-width: var(--ui-border-width-strong);
+  border-left-color: var(--ui-color-accent);
+  border-radius: var(--ui-radius);
+  background: color-mix(in srgb, var(--ui-color-accent) 7%, var(--ui-surface-subtle));
+  color: var(--ui-color-muted-strong);
 }
 
-.doc-reader__code {
+:global([data-ui-theme='dark']) .doc-reader__markdown :deep(blockquote) {
+  background: color-mix(in srgb, var(--ui-color-accent) 14%, var(--ui-surface-subtle));
+}
+
+.doc-reader__markdown :deep(code) {
+  padding: 0.125rem 0.375rem;
+  color: var(--ui-color-text-on-light);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.875em;
+  background: var(--ui-surface-subtle);
+  border: var(--ui-border-width) solid var(--ui-color-line-soft);
+  border-radius: var(--ui-radius);
+}
+
+.doc-reader__markdown :deep(pre) {
   margin: 0;
   padding: var(--ui-space-4);
   color: var(--ui-color-text-on-light);
@@ -318,6 +317,49 @@ const coverEyebrow = computed(() =>
   border: var(--ui-border-width) solid var(--ui-color-line);
   border-radius: var(--ui-radius);
   overflow-x: auto;
+}
+
+.doc-reader__markdown :deep(pre code) {
+  padding: 0;
+  background: transparent;
+  border: none;
+  font-size: inherit;
+}
+
+.doc-reader__markdown :deep(hr) {
+  margin: var(--ui-space-2) 0;
+  border: none;
+  border-top: var(--ui-border-width) solid var(--ui-color-line);
+}
+
+.doc-reader__markdown :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.925rem;
+}
+
+.doc-reader__markdown :deep(th),
+.doc-reader__markdown :deep(td) {
+  padding: var(--ui-space-2) var(--ui-space-3);
+  border: var(--ui-border-width) solid var(--ui-color-line);
+  text-align: left;
+}
+
+.doc-reader__markdown :deep(th) {
+  color: var(--ui-color-text-on-light);
+  background: var(--ui-surface-subtle);
+  font-weight: 600;
+}
+
+.doc-reader__markdown :deep(img),
+.doc-reader__markdown :deep(.doc-md__img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: var(--ui-space-2) 0;
+  border: var(--ui-border-width) solid var(--ui-color-line);
+  border-radius: var(--ui-radius);
+  background: var(--ui-surface-subtle);
 }
 
 .doc-reader__pager {

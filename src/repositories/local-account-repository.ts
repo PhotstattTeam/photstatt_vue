@@ -1,7 +1,16 @@
-import type { LocalAccount } from '@/types/Account'
+//本地 JSON 账号表仓储与内置账号初始化
+//二期接入后端认证后整文件删除。
+
+import {
+  isSystemRole,
+  PRESET_ADMIN_EMAIL,
+  type LocalAccount,
+  type SystemRole,
+} from '@/types/Account'
 import { digestPassword } from '@/utils/password'
 import { AccountRepositoryError, type AccountRepository } from './account-repository'
 
+//定义本地账号存储键与字段约束常量
 export const ACCOUNTS_STORAGE_KEY = 'photstatt.phase1.accounts.v1'
 export const ACCOUNTS_STORAGE_VERSION = 1
 
@@ -9,8 +18,7 @@ const MAX_EMAIL_LENGTH = 254
 const MAX_DISPLAY_NAME_LENGTH = 50
 const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-// 固定盐值用于同步生成内置演示账号，与 utils/password.ts 的演示摘要算法保持一致。
-// 仅用于一期本地演示；二期接入后端认证后整文件删除。
+//定义内置普通演示账号常量
 const DEMO_ACCOUNT_SALT = '70686f7473746174742d64656d6f2d31'
 
 export const DEMO_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
@@ -19,8 +27,24 @@ export const DEMO_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
   passwordSalt: DEMO_ACCOUNT_SALT,
   passwordDigest: digestPassword('demo12345', DEMO_ACCOUNT_SALT),
   createdAt: 1763860000000,
+  systemRole: 'user',
 })
+//固定盐值仅用于一期演示，不构成安全边界
 
+//定义内置 0 级系统管理员账号常量
+const ADMIN_ACCOUNT_SALT = '70686f7473746174742d61646d696e30'
+
+export const ADMIN_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
+  email: PRESET_ADMIN_EMAIL,
+  displayName: '系统管理员',
+  passwordSalt: ADMIN_ACCOUNT_SALT,
+  passwordDigest: digestPassword('zxy080714', ADMIN_ACCOUNT_SALT),
+  createdAt: 1763860000001,
+  systemRole: 'admin',
+})
+//登录页不提供管理员快捷按钮，仅限手动输入凭据登录
+
+//定义本地账号表载荷与构造配置
 interface StoredAccountPayload {
   version: number
   accounts: LocalAccount[]
@@ -31,26 +55,43 @@ export interface LocalAccountRepositoryOptions {
   seedDemo?: boolean
 }
 
+//判断未知值是否为普通对象
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+//规范化邮箱为去空格小写格式
 function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase()
 }
 
+//按码点计算字符串长度
 function charLength(value: string): number {
   return [...value].length
 }
 
+//校验邮箱长度与基础格式
 function isValidEmail(email: string): boolean {
   return email.length > 0 && email.length <= MAX_EMAIL_LENGTH && BASIC_EMAIL_PATTERN.test(email)
 }
 
+//按字段与预设邮箱解析账号角色
+function resolveAccountRole(email: string, rawRole: unknown): SystemRole {
+  if (isSystemRole(rawRole)) return rawRole
+  return email === ADMIN_ACCOUNT.email ? 'admin' : 'user'
+}
+
+//拷贝单条账号对象防止外部修改
 function cloneAccount(account: LocalAccount): LocalAccount {
   return { ...account }
 }
 
+//构建一期内置预置账号快照列表
+function buildSeedAccounts(): LocalAccount[] {
+  return [cloneAccount(DEMO_ACCOUNT), cloneAccount(ADMIN_ACCOUNT)]
+}
+
+//校验并转换本地存储中的单条账号数据
 function toValidAccount(value: unknown): LocalAccount | null {
   if (!isRecord(value)) return null
 
@@ -78,9 +119,11 @@ function toValidAccount(value: unknown): LocalAccount | null {
     passwordSalt,
     passwordDigest,
     createdAt,
+    systemRole: resolveAccountRole(email, value.systemRole),
   }
 }
 
+//安全获取浏览器本地存储对象
 function resolveDefaultStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null
@@ -89,9 +132,7 @@ function resolveDefaultStorage(): Storage | null {
   }
 }
 
-/**
- * 基于 localStorage 的本地 JSON 账号表仓储（仅一期本地演示，不构成安全边界；二期删除）。
- */
+//基于 localStorage 的本地账号表仓储实现
 export class LocalAccountRepository implements AccountRepository {
   private readonly storageOverride?: Storage
   private readonly seedDemo: boolean
@@ -101,10 +142,12 @@ export class LocalAccountRepository implements AccountRepository {
     this.seedDemo = options.seedDemo ?? true
   }
 
+  //获取当前生效的存储实例
   private getStorage(): Storage | null {
     return this.storageOverride ?? resolveDefaultStorage()
   }
 
+  //将完整账号列表持久化到本地存储
   private writeAccounts(accounts: LocalAccount[]): void {
     const storage = this.getStorage()
     if (!storage) {
@@ -126,29 +169,31 @@ export class LocalAccountRepository implements AccountRepository {
     }
   }
 
+  //初始化内置演示账号与管理员账号
   private seedInitialAccounts(): LocalAccount[] {
     if (!this.seedDemo) return []
 
-    const seeded = [cloneAccount(DEMO_ACCOUNT)]
+    const seeded = buildSeedAccounts()
     try {
       this.writeAccounts(seeded)
     } catch {
-      // 只读存储下允许内存返回演示账号避免首屏异常，注册写入仍会显式报错。
+      //只读存储下允许内存返回预置账号避免首屏异常
     }
     return seeded
   }
 
+  //读取并清洗本地账号表数据
   private readAccounts(): LocalAccount[] {
     const storage = this.getStorage()
     if (!storage) {
-      return this.seedDemo ? [cloneAccount(DEMO_ACCOUNT)] : []
+      return this.seedDemo ? buildSeedAccounts() : []
     }
 
     let raw: string | null
     try {
       raw = storage.getItem(ACCOUNTS_STORAGE_KEY)
     } catch {
-      return this.seedDemo ? [cloneAccount(DEMO_ACCOUNT)] : []
+      return this.seedDemo ? buildSeedAccounts() : []
     }
 
     if (raw === null) {
@@ -186,18 +231,26 @@ export class LocalAccountRepository implements AccountRepository {
     return accounts
   }
 
+  //列出本地存储中的全部账号快照
   async list(): Promise<LocalAccount[]> {
     return this.readAccounts().map(cloneAccount)
   }
 
+  //按归一化邮箱查找账号并优先匹配内置管理员
   async findByEmail(email: string): Promise<LocalAccount | null> {
     const normalized = normalizeEmail(email)
     if (!normalized) return null
 
+    if (this.seedDemo && normalized === ADMIN_ACCOUNT.email) {
+      return cloneAccount(ADMIN_ACCOUNT)
+    }
+
     const match = this.readAccounts().find((account) => account.email === normalized)
     return match ? cloneAccount(match) : null
   }
+  //优先返回内置管理员，避免浏览器历史注册的同名旧账号密码覆盖预设管理员凭据
 
+  //校验并创建新本地账号
   async create(account: LocalAccount): Promise<LocalAccount> {
     const email = normalizeEmail(account.email)
     const displayName = account.displayName.trim()
@@ -216,7 +269,10 @@ export class LocalAccountRepository implements AccountRepository {
     }
 
     const accounts = this.readAccounts()
-    if (accounts.some((existing) => existing.email === email)) {
+    if (
+      accounts.some((existing) => existing.email === email) ||
+      (this.seedDemo && email === ADMIN_ACCOUNT.email)
+    ) {
       throw new AccountRepositoryError('EMAIL_TAKEN', '该邮箱已注册')
     }
 
@@ -226,9 +282,11 @@ export class LocalAccountRepository implements AccountRepository {
       passwordSalt: account.passwordSalt,
       passwordDigest: account.passwordDigest,
       createdAt: account.createdAt,
+      systemRole: resolveAccountRole(email, account.systemRole),
     }
 
     this.writeAccounts([...accounts, created])
     return cloneAccount(created)
   }
+  //禁止通过公开注册占用内置管理员邮箱
 }

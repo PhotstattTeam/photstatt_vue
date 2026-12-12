@@ -27,13 +27,22 @@ const emit = defineEmits<{
 //控制移动端目录抽屉展开态
 const mobileOpen = ref(false)
 
-//按分类分组并排序后的文章映射
-const articlesByCategory = computed<Record<DocCategoryId, DocArticle[]>>(() => {
+//按分类动态分组并排序后的文章映射
+const articlesByCategory = computed<Record<string, DocArticle[]>>(() => {
   const sorted = sortDocArticles(props.articles)
-  return {
-    getting_started: sorted.filter((item) => item.categoryId === 'getting_started'),
-    guides: sorted.filter((item) => item.categoryId === 'guides'),
+  const grouped: Record<string, DocArticle[]> = {}
+  for (const category of props.categories) {
+    grouped[category.id] = []
   }
+  for (const article of sorted) {
+    const bucket = grouped[article.categoryId]
+    if (bucket) {
+      bucket.push(article)
+    } else {
+      grouped[article.categoryId] = [article]
+    }
+  }
+  return grouped
 })
 
 //计算当前顶部根项是否处于激活态
@@ -198,13 +207,13 @@ watch(
 
               <span class="docs-tree__folder-label ui-type-body">{{ category.label }}</span>
               <span class="docs-tree__count ui-type-meta">
-                {{ articlesByCategory[category.id].length }}
+                {{ articlesByCategory[category.id]?.length ?? 0 }}
               </span>
             </button>
 
             <ul v-if="isExpanded(category.id)" class="docs-tree__articles">
               <li
-                v-for="article in articlesByCategory[category.id]"
+                v-for="article in articlesByCategory[category.id] ?? []"
                 :key="article.slug"
                 class="docs-tree__article-item"
               >

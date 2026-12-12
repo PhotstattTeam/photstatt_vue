@@ -1,11 +1,12 @@
 <script setup lang="ts">
-//侧边栏左下角账号模块与弹出菜单
-//二期新增个人设置等入口时，直接扩展 accountOptions 即可
+//侧边栏与顶栏账号菜单及角色标识组件
+//二期新增个人设置入口时扩展菜单项列表。
 
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   UiDropdown,
+  UiTag,
   UiText,
   useMessage,
   type DropdownKey,
@@ -14,6 +15,7 @@ import {
 } from 'photstatt-ui'
 
 import { useAuthStore } from '@/stores/auth'
+import { SYSTEM_ROLE_LABELS } from '@/types/Account'
 
 //声明紧凑顶栏形态配置
 const props = withDefaults(
@@ -47,14 +49,18 @@ const dropdownPlacement = computed<FloatingPlacement>(() =>
 
 //派生账号主展示名与读屏标签
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
-const triggerAriaLabel = computed(() => `账号菜单：${currentUserName.value}`)
+const triggerAriaLabel = computed(() =>
+  authStore.isAdmin
+    ? `账号菜单：${currentUserName.value}（${SYSTEM_ROLE_LABELS.admin}）`
+    : `账号菜单：${currentUserName.value}`,
+)
 
 //同步下拉菜单展开态，保持触发块聚焦阴影
 function handleShowChange(nextShow: boolean): void {
   menuOpen.value = nextShow
 }
 
-//响应菜单项点击并执行对应账号操作
+//响应菜单项点击并执行退出登录
 async function handleSelect(key: DropdownKey): Promise<void> {
   if (key !== 'logout') return
 
@@ -62,7 +68,7 @@ async function handleSelect(key: DropdownKey): Promise<void> {
   message.info('已退出登录')
   await router.replace('/login')
 }
-//本组件位于 UiMessageProvider 内层，可正常弹出退出提示，并用 replace 防止后退回跳
+//本组件位于 UiMessageProvider 内层，用 replace 防止退出后按后退回跳
 </script>
 
 <template>
@@ -86,12 +92,32 @@ async function handleSelect(key: DropdownKey): Promise<void> {
           :aria-label="triggerAriaLabel"
         >
           <span class="account-trigger__info">
-            <UiText v-if="!compact" level="meta" tag="span" class="account-trigger__label">
-              当前账号
-            </UiText>
-            <UiText level="support" tag="span" class="account-trigger__name">
-              {{ currentUserName }}
-            </UiText>
+            <span v-if="!compact" class="account-trigger__top">
+              <UiText level="meta" tag="span" class="account-trigger__label"> 当前账号 </UiText>
+              <UiTag
+                v-if="authStore.isAdmin"
+                size="small"
+                type="warning"
+                class="account-trigger__role"
+              >
+                {{ SYSTEM_ROLE_LABELS.admin }}
+              </UiTag>
+            </span>
+
+            <span class="account-trigger__name-row">
+              <UiText level="support" tag="span" class="account-trigger__name">
+                {{ currentUserName }}
+              </UiText>
+              <UiTag
+                v-if="compact && authStore.isAdmin"
+                size="small"
+                type="warning"
+                class="account-trigger__role"
+              >
+                {{ SYSTEM_ROLE_LABELS.admin }}
+              </UiTag>
+            </span>
+
             <UiText
               v-if="!compact && authStore.currentEmail"
               level="meta"
@@ -185,6 +211,19 @@ async function handleSelect(key: DropdownKey): Promise<void> {
   gap: var(--ui-space-1);
   min-width: 0;
   flex: 1;
+}
+
+.account-trigger__top,
+.account-trigger__name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.account-trigger__role {
+  flex: none;
 }
 
 .account-trigger__label,

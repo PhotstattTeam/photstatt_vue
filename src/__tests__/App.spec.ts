@@ -79,6 +79,7 @@ describe('App shell', () => {
     const trigger = wrapper.find('.account-trigger')
     expect(trigger.exists()).toBe(true)
     expect(trigger.text()).toContain('演示用户')
+    expect(trigger.text()).not.toContain('管理员')
     expect(trigger.find('.account-trigger__chevron').exists()).toBe(true)
 
     const logoutItem = wrapper
@@ -123,6 +124,8 @@ describe('App shell', () => {
     expect(wrapper.find('.app-sidebar').exists()).toBe(true)
     expect(wrapper.find('.app-footer .site-links').exists()).toBe(true)
     expect(wrapper.find('.app-footer a[href="/docs"]').exists()).toBe(true)
+    expect(wrapper.find('.app-footer a[href="/navigation"]').exists()).toBe(true)
+    expect(wrapper.find('.app-footer a[href="/friends"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('PHOTSTATT / PLAN INSIGHTS')
     wrapper.unmount()
   })
@@ -146,14 +149,41 @@ describe('App shell', () => {
     expect(wrapper.find('.auth-theme-bar').exists()).toBe(false)
     expect(wrapper.find('.docs-topbar').exists()).toBe(true)
     expect(wrapper.find('.docs-sidebar').exists()).toBe(true)
-    expect(wrapper.findAll('.doc-card').length).toBeGreaterThan(0)
+    expect(wrapper.find('.docs-empty-panel').exists()).toBe(true)
 
-    await router.push('/docs/personal-plan-quickstart')
+    await router.push('/docs/missing-sample')
     await flushPromises()
 
-    expect(router.currentRoute.value.path).toBe('/docs/personal-plan-quickstart')
+    expect(router.currentRoute.value.path).toBe('/docs/missing-sample')
     expect(wrapper.find('.ui-transition-screen').exists()).toBe(false)
-    expect(wrapper.find('.doc-reader').exists()).toBe(true)
+    expect(wrapper.find('.docs-not-found').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('displays admin badge in AccountMenu and unlocks admin docs for preset admin user', async () => {
+    writeSession({ email: '575026356@qq.com', displayName: '系统管理员', systemRole: 'admin' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router],
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.account-trigger').text()).toContain('系统管理员')
+    expect(wrapper.find('.account-trigger').text()).toContain('管理员')
+
+    await router.push('/docs')
+    await flushPromises()
+
+    expect(wrapper.find('.docs-topbar').text()).toContain('管理员')
+    expect(wrapper.text()).toContain('如何正确添加文档')
+    expect(wrapper.text()).toContain('仅管理员')
     wrapper.unmount()
   })
 })

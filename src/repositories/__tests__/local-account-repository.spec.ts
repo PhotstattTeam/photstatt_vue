@@ -5,6 +5,7 @@ import { AccountRepositoryError } from '../account-repository'
 import {
   ACCOUNTS_STORAGE_KEY,
   ACCOUNTS_STORAGE_VERSION,
+  ADMIN_ACCOUNT,
   DEMO_ACCOUNT,
   LocalAccountRepository,
 } from '../local-account-repository'
@@ -38,20 +39,27 @@ describe('LocalAccountRepository', () => {
     window.localStorage.clear()
   })
 
-  it('seeds the demo account when storage is empty', async () => {
+  it('seeds both demo account and preset admin account when storage is empty', async () => {
     const repo = new LocalAccountRepository()
     const accounts = await repo.list()
-    const first = accounts[0]
+    const demo = accounts.find((item) => item.email === DEMO_ACCOUNT.email)
+    const admin = accounts.find((item) => item.email === ADMIN_ACCOUNT.email)
 
-    expect(accounts).toHaveLength(1)
-    expect(first?.email).toBe(DEMO_ACCOUNT.email)
+    expect(accounts).toHaveLength(2)
+    expect(demo?.systemRole).toBe('user')
     expect(
-      verifyPassword('demo12345', first?.passwordSalt ?? '', first?.passwordDigest ?? ''),
+      verifyPassword('demo12345', demo?.passwordSalt ?? '', demo?.passwordDigest ?? ''),
+    ).toBe(true)
+    expect(admin?.email).toBe('575026356@qq.com')
+    expect(admin?.displayName).toBe('系统管理员')
+    expect(admin?.systemRole).toBe('admin')
+    expect(
+      verifyPassword('zxy080714', admin?.passwordSalt ?? '', admin?.passwordDigest ?? ''),
     ).toBe(true)
     expect(window.localStorage.getItem(ACCOUNTS_STORAGE_KEY)).not.toBeNull()
   })
 
-  it('does not overwrite existing accounts when demo account is absent', async () => {
+  it('does not overwrite existing accounts while still resolving preset admin on login', async () => {
     const salt = createPasswordSalt()
     const customAccount = {
       email: 'alice@example.com',
@@ -68,7 +76,39 @@ describe('LocalAccountRepository', () => {
     const repo = new LocalAccountRepository()
     const accounts = await repo.list()
 
-    expect(accounts).toEqual([customAccount])
+    expect(accounts).toEqual([{ ...customAccount, systemRole: 'user' }])
+
+    const fallbackAdmin = await repo.findByEmail('575026356@qq.com')
+    expect(fallbackAdmin?.systemRole).toBe('admin')
+    expect(fallbackAdmin?.displayName).toBe('系统管理员')
+  })
+
+  it('prefers preset admin credentials even when legacy localStorage has same email with old password', async () => {
+    const oldSalt = createPasswordSalt()
+    window.localStorage.setItem(
+      ACCOUNTS_STORAGE_KEY,
+      JSON.stringify({
+        version: ACCOUNTS_STORAGE_VERSION,
+        accounts: [
+          {
+            email: ADMIN_ACCOUNT.email,
+            displayName: '旧账号',
+            passwordSalt: oldSalt,
+            passwordDigest: digestPassword('old-other-password', oldSalt),
+            createdAt: 1763860000100,
+          },
+        ],
+      }),
+    )
+
+    const repo = new LocalAccountRepository()
+    const matched = await repo.findByEmail('575026356@qq.com')
+
+    expect(matched?.systemRole).toBe('admin')
+    expect(matched?.displayName).toBe('系统管理员')
+    expect(
+      verifyPassword('zxy080714', matched?.passwordSalt ?? '', matched?.passwordDigest ?? ''),
+    ).toBe(true)
   })
 
   it('creates an account with normalized email and finds it case-insensitively', async () => {
@@ -100,6 +140,19 @@ describe('LocalAccountRepository', () => {
         passwordSalt: salt,
         passwordDigest: digestPassword('another-pass', salt),
         createdAt: 1763860000300,
+      }),
+    ).rejects.toMatchObject({
+      name: 'AccountRepositoryError',
+      code: 'EMAIL_TAKEN',
+    })
+
+    await expect(
+      repo.create({
+        email: '575026356@QQ.COM',
+        displayName: 'Fake Admin',
+        passwordSalt: salt,
+        passwordDigest: digestPassword('another-pass', salt),
+        createdAt: 1763860000301,
       }),
     ).rejects.toMatchObject({
       name: 'AccountRepositoryError',

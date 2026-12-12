@@ -1,9 +1,10 @@
 <script setup lang="ts">
 //大图标形态的单篇帮助文档陈列卡片
+//二期扩展更多权限等级时补充标签映射。
 
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { UiText } from 'photstatt-ui'
+import { UiTag, UiText } from 'photstatt-ui'
 
 import type { DocArticle } from '@/types/Docs'
 import { countArticleWords } from '@/utils/docs'
@@ -15,8 +16,9 @@ const props = defineProps<{
   categoryLabel: string
 }>()
 
-//自动计算正文总字数
+//自动计算正文总字数与权限标识
 const wordCount = computed(() => countArticleWords(props.article))
+const isAdminOnly = computed(() => props.article.visibility === 'admin')
 
 //生成封面左上角技术角标文案
 const coverEyebrow = computed(() =>
@@ -36,9 +38,14 @@ const coverEyebrow = computed(() =>
     </div>
 
     <div class="doc-card__body">
-      <h3 class="doc-card__title ui-type-item">
-        {{ article.title }}
-      </h3>
+      <div class="doc-card__title-row">
+        <h3 class="doc-card__title ui-type-item">
+          {{ article.title }}
+        </h3>
+        <UiTag v-if="isAdminOnly" size="small" type="warning" class="doc-card__admin-tag">
+          仅管理员
+        </UiTag>
+      </div>
 
       <div class="doc-card__meta">
         <span class="doc-card__meta-item">
@@ -148,11 +155,22 @@ const coverEyebrow = computed(() =>
   padding: var(--ui-space-4);
 }
 
+.doc-card__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
 .doc-card__title {
   margin: 0;
   color: var(--ui-color-text-on-light);
   word-break: break-word;
   transition: color var(--ui-motion-fast) var(--ui-ease-standard);
+}
+
+.doc-card__admin-tag {
+  flex: none;
 }
 
 .doc-card:hover .doc-card__title,

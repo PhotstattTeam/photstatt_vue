@@ -12,7 +12,7 @@ import {
   sortDocArticles,
 } from '../docs'
 
-//构造测试用文档样本数据
+//构造测试用 Markdown 文档样本数据
 const SAMPLE_ARTICLES: DocArticle[] = [
   {
     slug: 'guide-b',
@@ -20,7 +20,7 @@ const SAMPLE_ARTICLES: DocArticle[] = [
     categoryId: 'guides',
     publishedAt: '2026-12-03',
     coverVariant: 'filter',
-    blocks: [{ type: 'paragraph', text: '测试正文' }],
+    content: '测试正文',
   },
   {
     slug: 'quickstart-pinned',
@@ -29,13 +29,20 @@ const SAMPLE_ARTICLES: DocArticle[] = [
     publishedAt: '2026-12-01',
     pinned: true,
     coverVariant: 'blueprint',
-    blocks: [
-      { type: 'heading', text: '使用说明' },
-      { type: 'paragraph', text: 'Photstatt 个人计划使用指南。' },
-      { type: 'list', items: ['新建计划', '筛选日程'] },
-      { type: 'callout', tone: 'info', title: '提示', text: '支持深浅色' },
-      { type: 'code', content: '2026-12-06' },
-    ],
+    content: [
+      '## 使用说明',
+      '',
+      'Photstatt 个人计划使用指南。',
+      '',
+      '- 新建计划',
+      '- 筛选日程',
+      '',
+      '> 提示：支持深浅色',
+      '',
+      '```text',
+      '2026-12-06',
+      '```',
+    ].join('\n'),
   },
   {
     slug: 'guide-a',
@@ -43,7 +50,7 @@ const SAMPLE_ARTICLES: DocArticle[] = [
     categoryId: 'guides',
     publishedAt: '2026-12-03',
     coverVariant: 'insights',
-    blocks: [{ type: 'paragraph', text: '指南内容' }],
+    content: '指南内容',
   },
 ]
 

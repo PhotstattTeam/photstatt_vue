@@ -1,16 +1,16 @@
-//状态人物插画目录与七种页面状态映射
-//二期新增独立 HTTP 错误页时，直接复用本映射。
+//状态人物插画目录与六种页面状态映射
+//二期补充 410 或独立 403 素材时在此登记。
 
-//定义七种预置状态插画键名
+//定义已启用的六种状态插画键名
 export const STATE_ARTWORK_KEYS = [
+  'access',
   'not_found',
-  'access_denied',
-  'gone',
   'illegal_action',
   'internal_server_error',
   'request_timeout',
   'too_many_requests',
 ] as const
+//gone-ren.png 暂未纳入映射表，后续换图后按需补登
 
 //推导状态插画联合键类型
 export type StateArtworkKey = (typeof STATE_ARTWORK_KEYS)[number]
@@ -34,50 +34,41 @@ export interface ResolvedStateArtwork extends StateArtworkMeta {
   src: string
 }
 
-//登记全部七张状态人物图配置
+//登记全部六张已启用状态人物图配置
 export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
+  access: {
+    key: 'access',
+    filename: 'Access-ren.png',
+    httpStatus: 200,
+    defaultTitle: '验证通过ヾ(≧▽≦*)o',
+    defaultDescription: '操作已顺利完成，欢迎继续使用( •̀ ω •́ )✧',
+    alt: '访问通过状态插画',
+    tone: 'accent',
+  },
   not_found: {
     key: 'not_found',
     filename: 'NotFound-ren.png',
     httpStatus: 404,
-    defaultTitle: '未找到对应内容',
-    defaultDescription: '貌似并没有与之相匹配的项目呢',
+    defaultTitle: '未找到对应内容_(:з)∠)_',
+    defaultDescription: '貌似并没有与之相匹配的项目呢=_=',
     alt: '未找到对应内容状态插画',
-    tone: 'accent',
-  },
-  access_denied: {
-    key: 'access_denied',
-    filename: 'Access-ren.png',
-    httpStatus: 403,
-    defaultTitle: '暂无访问权限',
-    defaultDescription: '当前账号无权查看该页面或资源。',
-    alt: '无访问权限状态插画',
-    tone: 'warning',
-  },
-  gone: {
-    key: 'gone',
-    filename: 'gone-ren.png',
-    httpStatus: 410,
-    defaultTitle: '内容已失效',
-    defaultDescription: '目标资源已被永久移除，无法继续访问。',
-    alt: '内容已失效状态插画',
     tone: 'accent',
   },
   illegal_action: {
     key: 'illegal_action',
     filename: 'illegalAction-ren.png',
-    httpStatus: 400,
-    defaultTitle: '请求操作无效',
-    defaultDescription: '当前提交的参数或操作不符合规则，请检查后重试。',
-    alt: '非法操作状态插画',
+    httpStatus: 403,
+    defaultTitle: '操作受限或无访问权限(ﾟДﾟ*)ﾉ',
+    defaultDescription: '当前操作不符合规则或账号无权查看该资源(///￣皿￣)○～',
+    alt: '操作受限或无访问权限状态插画',
     tone: 'warning',
   },
   internal_server_error: {
     key: 'internal_server_error',
     filename: 'InternalServerError-ren.png',
     httpStatus: 500,
-    defaultTitle: '服务暂时开小差了',
-    defaultDescription: '加载内容时发生异常，请稍后刷新重试。',
+    defaultTitle: '你找到服务器大人了吗喵？我们也在努力找呢喵~',
+    defaultDescription: '加载内容时发生异常，请稍后刷新重试(。・ω・。)',
     alt: '服务异常状态插画',
     tone: 'danger',
   },
@@ -85,8 +76,8 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
     key: 'request_timeout',
     filename: 'RequestTimeout-ren.png',
     httpStatus: 408,
-    defaultTitle: '请求等待超时',
-    defaultDescription: '当前响应时间较长，请检查网络后重新尝试。',
+    defaultTitle: '看来你的网络被小恐龙占据了喵~刷新一下试试喵~',
+    defaultDescription: '当前响应时间较长，请检查网络后重新尝试o((>ω< ))o',
     alt: '请求超时状态插画',
     tone: 'warning',
   },
@@ -94,13 +85,13 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
     key: 'too_many_requests',
     filename: 'TooManyRequests-ren.png',
     httpStatus: 429,
-    defaultTitle: '操作过于频繁',
-    defaultDescription: '请求频率已达上限，请稍作休息后再试。',
+    defaultTitle: '操作过于频繁o(≧口≦)o',
+    defaultDescription: '按了太多次了了喵！~要坏掉了喵~',
     alt: '请求过于频繁状态插画',
     tone: 'warning',
   },
 }
-//全部七张均为透明底 PNG 立绘，统一配合 StateCharacterCard 破框模式展示
+//全部为透明底 PNG 立绘，统一配合 StateCharacterCard 破框模式展示
 
 //规范化静态资源基础路径
 function normalizeBaseUrl(raw?: string): string {

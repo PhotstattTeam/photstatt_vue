@@ -111,6 +111,50 @@ describe('router auth guard', () => {
     expect(authedRouter.currentRoute.value.meta.transitionGroup).toBe('docs')
   })
 
+  it('protects /navigation behind auth guard and uses app layout', async () => {
+    const guestRouter = createTestRouter()
+
+    await guestRouter.push('/navigation')
+    await guestRouter.isReady()
+
+    expect(guestRouter.currentRoute.value.path).toBe('/login')
+    expect(guestRouter.currentRoute.value.query.redirect).toBe('/navigation')
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    setActivePinia(createPinia())
+    const authedRouter = createTestRouter()
+
+    await authedRouter.push('/navigation')
+    await authedRouter.isReady()
+
+    expect(authedRouter.currentRoute.value.path).toBe('/navigation')
+    expect(authedRouter.currentRoute.value.name).toBe('navigation')
+    expect(authedRouter.currentRoute.value.meta.layout).toBe('app')
+    expect(authedRouter.currentRoute.value.meta.transitionTitle).toBe('NAVIGATION')
+  })
+
+  it('protects /friends behind auth guard and uses app layout', async () => {
+    const guestRouter = createTestRouter()
+
+    await guestRouter.push('/friends')
+    await guestRouter.isReady()
+
+    expect(guestRouter.currentRoute.value.path).toBe('/login')
+    expect(guestRouter.currentRoute.value.query.redirect).toBe('/friends')
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    setActivePinia(createPinia())
+    const authedRouter = createTestRouter()
+
+    await authedRouter.push('/friends')
+    await authedRouter.isReady()
+
+    expect(authedRouter.currentRoute.value.path).toBe('/friends')
+    expect(authedRouter.currentRoute.value.name).toBe('friends')
+    expect(authedRouter.currentRoute.value.meta.layout).toBe('app')
+    expect(authedRouter.currentRoute.value.meta.transitionTitle).toBe('FRIENDS')
+  })
+
   it('allows unauthenticated access to /login and /register', async () => {
     const router = createTestRouter()
 
@@ -164,5 +208,37 @@ describe('router auth guard', () => {
     expect(router.currentRoute.value.path).toBe('/login')
     expect(router.currentRoute.value.query.redirect).toBe('/')
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('redirects non-admin users to /403 and allows admin on role-protected routes', async () => {
+    const adminOnlyRoutes = [
+      {
+        path: '/admin-check',
+        name: 'admin-check',
+        component: { template: '<div>admin</div>' },
+        meta: {
+          public: false,
+          roles: ['admin'] as const,
+          layout: 'app' as const,
+        },
+      },
+    ]
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户', systemRole: 'user' })
+    setActivePinia(createPinia())
+    const userRouter = createAppRouter(createMemoryHistory(), adminOnlyRoutes)
+
+    await userRouter.push('/admin-check')
+    await userRouter.isReady()
+    expect(userRouter.currentRoute.value.path).toBe('/403')
+    expect(userRouter.currentRoute.value.name).toBe('forbidden')
+
+    writeSession({ email: '575026356@qq.com', displayName: '系统管理员', systemRole: 'admin' })
+    setActivePinia(createPinia())
+    const adminRouter = createAppRouter(createMemoryHistory(), adminOnlyRoutes)
+
+    await adminRouter.push('/admin-check')
+    await adminRouter.isReady()
+    expect(adminRouter.currentRoute.value.path).toBe('/admin-check')
   })
 })

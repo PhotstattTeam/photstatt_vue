@@ -36,10 +36,30 @@ describe('session utils', () => {
     expect(readSession()).toEqual({
       email: 'demo@photstatt.local',
       displayName: '演示用户',
+      systemRole: 'user',
     })
 
     clearSession()
     expect(readSession()).toBeNull()
+  })
+
+  it('restores admin role for preset admin email and preserves explicit systemRole', () => {
+    window.localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({ email: '575026356@qq.com', displayName: '系统管理员' }),
+    )
+    expect(readSession()).toEqual({
+      email: '575026356@qq.com',
+      displayName: '系统管理员',
+      systemRole: 'admin',
+    })
+
+    writeSession({
+      email: 'alice@example.com',
+      displayName: 'Alice',
+      systemRole: 'admin',
+    })
+    expect(readSession()?.systemRole).toBe('admin')
   })
 
   it('returns null when stored session JSON is corrupted or invalid', () => {
