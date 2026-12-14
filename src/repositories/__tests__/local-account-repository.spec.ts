@@ -53,9 +53,11 @@ describe('LocalAccountRepository', () => {
     expect(admin?.email).toBe('575026356@qq.com')
     expect(admin?.displayName).toBe('系统管理员')
     expect(admin?.systemRole).toBe('admin')
+    expect(admin?.passwordSalt).toBe(ADMIN_ACCOUNT.passwordSalt)
+    expect(admin?.passwordDigest).toBe(ADMIN_ACCOUNT.passwordDigest)
     expect(
-      verifyPassword('zxy080714', admin?.passwordSalt ?? '', admin?.passwordDigest ?? ''),
-    ).toBe(true)
+      verifyPassword('wrong-admin-pass', admin?.passwordSalt ?? '', admin?.passwordDigest ?? ''),
+    ).toBe(false)
     expect(window.localStorage.getItem(ACCOUNTS_STORAGE_KEY)).not.toBeNull()
   })
 
@@ -106,9 +108,11 @@ describe('LocalAccountRepository', () => {
 
     expect(matched?.systemRole).toBe('admin')
     expect(matched?.displayName).toBe('系统管理员')
+    expect(matched?.passwordSalt).toBe(ADMIN_ACCOUNT.passwordSalt)
+    expect(matched?.passwordDigest).toBe(ADMIN_ACCOUNT.passwordDigest)
     expect(
-      verifyPassword('zxy080714', matched?.passwordSalt ?? '', matched?.passwordDigest ?? ''),
-    ).toBe(true)
+      verifyPassword('old-other-password', matched?.passwordSalt ?? '', matched?.passwordDigest ?? ''),
+    ).toBe(false)
   })
 
   it('creates an account with normalized email and finds it case-insensitively', async () => {

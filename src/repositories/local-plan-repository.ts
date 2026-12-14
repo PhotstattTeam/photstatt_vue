@@ -1,13 +1,40 @@
-import type { PersonalPlan, PersonalPlanInput } from '@/types/TodoConstant'
-import { isPlanStatus, normalizeNote, normalizeTitle } from '@/utils/plan'
+//按邮箱隔离的本地个人计划仓储实现
+//二期改用后端计划仓储后可删除本文件。
+
+import {
+  MAX_PLAN_IMAGE_COUNT,
+  MAX_PLAN_TAG_COUNT,
+  MAX_PLAN_TAG_LABEL_LENGTH,
+  type PersonalPlan,
+  type PersonalPlanInput,
+  type PlanImage,
+  type PlanImageInput,
+  type PlanTag,
+  type PlanTagInput,
+} from '@/types/TodoConstant'
+import {
+  createPlanAssetId,
+  isPlanStatus,
+  isSafePlanImageSrc,
+  isValidHexColor,
+  normalizeHexColor,
+  normalizeImageName,
+  normalizeNote,
+  normalizeTagLabel,
+  normalizeTitle,
+  sanitizePlanImages,
+  sanitizePlanTags,
+} from '@/utils/plan'
 import { floorToFiveMinutes, isValidPlanRange } from '@/utils/time'
 import { PlanRepositoryError, type PlanRepository } from './plan-repository'
 
+//定义本地存储键前缀、版本与字段上限常量
 export const PLANS_STORAGE_KEY_PREFIX = 'photstatt.phase1.plans.v1.'
 export const PLANS_STORAGE_VERSION = 1
 export const MAX_PLAN_TITLE_LENGTH = 200
 export const MAX_PLAN_NOTE_LENGTH = 2000
 
+//定义本地计划载荷与仓储构造配置
 interface StoredPlanPayload {
   version: number
   plans: PersonalPlan[]
@@ -17,33 +44,47 @@ export interface LocalPlanRepositoryOptions {
   storage?: Storage
 }
 
+//判断未知值是否为普通对象
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+//将邮箱转为去空格小写格式
 function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase()
 }
 
+//按码点计算字符串真实长度
 function charLength(value: string): number {
   return [...value].length
 }
+//用展开运算符按 Unicode 码点计数，避免 emoji 等字符被误算为 2 个长度
 
+//深拷贝计划对象防外部篡改
 function clonePlan(plan: PersonalPlan): PersonalPlan {
-  return { ...plan }
+  return {
+    ...plan,
+    tags: plan.tags.map((tag) => ({ ...tag })),
+    images: plan.images.map((image) => ({ ...image })),
+  }
 }
 
+//按开始时间与创建时间升序排序
 function sortPlansByStartAt(plans: PersonalPlan[]): PersonalPlan[] {
   return [...plans].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt)
 }
+//先浅拷贝再排序，防止原地修改入参数组引发响应式副作用
 
+//生成全局唯一的个人计划标识
 function createPlanId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID()
   }
   return `plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
+//优先使用标准 crypto.randomUUID，无该接口的旧环境自动回退时间戳加随机串
 
+//安全获取浏览器本地存储对象
 function resolveDefaultStorage(): Storage | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null
@@ -51,7 +92,9 @@ function resolveDefaultStorage(): Storage | null {
     return null
   }
 }
+//捕获隐私模式或无 window 环境的异常，避免初始化阶段直接崩溃
 
+//校验并清洗存储中的单条计划数据
 function toValidPlan(value: unknown): PersonalPlan | null {
   if (!isRecord(value)) return null
 
@@ -88,13 +131,111 @@ function toValidPlan(value: unknown): PersonalPlan | null {
     startAt: floorToFiveMinutes(startAt),
     endAt: floorToFiveMinutes(endAt),
     status,
+    tags: sanitizePlanTags(value.tags),
+    images: sanitizePlanImages(value.images),
     source: 'personal',
     createdAt,
     updatedAt,
   }
 }
+//单条损坏记录返回 null 被自动丢弃，历史无 tags/images 字段的旧记录自动补空数组兼容
 
-function validateAndNormalizeInput(input: PersonalPlanInput): PersonalPlanInput {
+//校验并规范化计划标签数组
+function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
+  if (rawTags === undefined) return []
+  if (!Array.isArray(rawTags)) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', '计划标签格式不合法')
+  }
+  if (rawTags.length > MAX_PLAN_TAG_COUNT) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', `单条计划最多添加 ${MAX_PLAN_TAG_COUNT} 个标签`)
+  }
+
+  const seenLabels = new Set<string>()
+  const result: PlanTag[] = []
+
+  for (const tag of rawTags) {
+    const label = typeof tag.label === 'string' ? normalizeTagLabel(tag.label) : ''
+    const labelLen = charLength(label)
+    if (labelLen < 1 || labelLen > MAX_PLAN_TAG_LABEL_LENGTH) {
+      throw new PlanRepositoryError(
+        'VALIDATION_ERROR',
+        `标签名称须为 1–${MAX_PLAN_TAG_LABEL_LENGTH} 个字符`,
+      )
+    }
+
+    const dedupeKey = label.toLowerCase()
+    if (seenLabels.has(dedupeKey)) {
+      throw new PlanRepositoryError('VALIDATION_ERROR', `标签「${label}」重复，请勿重复添加`)
+    }
+    seenLabels.add(dedupeKey)
+
+    const rawColor = typeof tag.color === 'string' ? tag.color.trim() : ''
+    if (!isValidHexColor(rawColor)) {
+      throw new PlanRepositoryError('VALIDATION_ERROR', '标签颜色须为合法的十六进制色值（如 #2C64B8）')
+    }
+
+    result.push({
+      id: typeof tag.id === 'string' && tag.id.trim() ? tag.id.trim() : createPlanAssetId('tag'),
+      label,
+      color: normalizeHexColor(rawColor),
+    })
+  }
+
+  return result
+}
+
+//校验并规范化计划图片数组
+function validateAndNormalizeImages(rawImages?: PlanImageInput[]): PlanImage[] {
+  if (rawImages === undefined) return []
+  if (!Array.isArray(rawImages)) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', '计划图片格式不合法')
+  }
+  if (rawImages.length > MAX_PLAN_IMAGE_COUNT) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', `单条计划最多附带 ${MAX_PLAN_IMAGE_COUNT} 张图片`)
+  }
+
+  const seenIds = new Set<string>()
+  const seenSrcs = new Set<string>()
+  const result: PlanImage[] = []
+
+  for (const image of rawImages) {
+    const src = typeof image.src === 'string' ? image.src.trim() : ''
+    if (!isSafePlanImageSrc(src)) {
+      throw new PlanRepositoryError(
+        'VALIDATION_ERROR',
+        '图片地址仅支持 PNG/JPG/WebP/GIF 数据或 http(s) 链接',
+      )
+    }
+    if (seenSrcs.has(src)) continue
+    seenSrcs.add(src)
+
+    const rawId = typeof image.id === 'string' ? image.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : createPlanAssetId('img')
+    seenIds.add(id)
+
+    result.push({
+      id,
+      src,
+      name: typeof image.name === 'string' ? normalizeImageName(image.name) : '图片附件',
+    })
+  }
+
+  return result
+}
+
+//定义规范化后的计划核心字段结构
+interface NormalizedPlanFields {
+  title: string
+  note: string
+  startAt: number
+  endAt: number
+  status: PersonalPlan['status']
+  tags: PlanTag[]
+  images: PlanImage[]
+}
+
+//校验并规范化用户输入计划参数
+function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFields {
   const title = normalizeTitle(input.title)
   const note = normalizeNote(input.note)
 
@@ -107,7 +248,7 @@ function validateAndNormalizeInput(input: PersonalPlanInput): PersonalPlanInput 
   if (charLength(note) > MAX_PLAN_NOTE_LENGTH) {
     throw new PlanRepositoryError(
       'VALIDATION_ERROR',
-      `备注不能超过 ${MAX_PLAN_NOTE_LENGTH} 个字符`,
+      `内容描述不能超过 ${MAX_PLAN_NOTE_LENGTH} 个字符`,
     )
   }
   if (!Number.isFinite(input.startAt) || !Number.isFinite(input.endAt)) {
@@ -124,23 +265,27 @@ function validateAndNormalizeInput(input: PersonalPlanInput): PersonalPlanInput 
     throw new PlanRepositoryError('VALIDATION_ERROR', '计划状态不合法')
   }
 
+  const tags = validateAndNormalizeTags(input.tags)
+  const images = validateAndNormalizeImages(input.images)
+
   return {
     title,
     note,
     startAt,
     endAt,
     status: input.status,
+    tags,
+    images,
   }
 }
+//先按 5 分钟向下取整再比对起止先后，确保落盘时间区间与抽屉校验口径一致
 
-/**
- * 基于 localStorage 的个人计划仓储，按归一化邮箱分键实现本地用户隔离。
- * 二期接入后端后由 HttpPlanRepository 替换（非离线端可删除本实现）。
- */
+//本地存储个人计划仓储实现类
 export class LocalPlanRepository implements PlanRepository {
   readonly storageKey: string
   private readonly storageOverride?: Storage
 
+  //按归一化邮箱生成独立存储键
   constructor(email: string, options: LocalPlanRepositoryOptions = {}) {
     const normalizedEmail = normalizeEmail(email)
     if (!normalizedEmail) {
@@ -150,11 +295,14 @@ export class LocalPlanRepository implements PlanRepository {
     this.storageKey = `${PLANS_STORAGE_KEY_PREFIX}${normalizedEmail}`
     this.storageOverride = options.storage
   }
+  //不同邮箱对应不同 storageKey，实现同一浏览器内的多账号计划隔离
 
+  //获取当前生效的存储实例
   private getStorage(): Storage | null {
     return this.storageOverride ?? resolveDefaultStorage()
   }
 
+  //读取、清洗并去重本地计划列表
   private readPlans(): PersonalPlan[] {
     const storage = this.getStorage()
     if (!storage) return []
@@ -193,7 +341,9 @@ export class LocalPlanRepository implements PlanRepository {
 
     return sortPlansByStartAt(plans)
   }
+  //遇到损坏 JSON 或版本号不匹配时安全回退空数组，并通过 seen 集合去重重复 id
 
+  //按统一排序将计划列表持久化落盘
   private writePlans(plans: PersonalPlan[]): void {
     const storage = this.getStorage()
     if (!storage) {
@@ -215,15 +365,18 @@ export class LocalPlanRepository implements PlanRepository {
     }
   }
 
+  //列出当前邮箱全部个人计划快照
   async list(): Promise<PersonalPlan[]> {
     return this.readPlans().map(clonePlan)
   }
 
+  //按唯一标识查找单条个人计划
   async get(id: string): Promise<PersonalPlan | null> {
     const found = this.readPlans().find((plan) => plan.id === id)
     return found ? clonePlan(found) : null
   }
 
+  //校验并新建一条个人计划
   async create(input: PersonalPlanInput): Promise<PersonalPlan> {
     const normalized = validateAndNormalizeInput(input)
     const now = Date.now()
@@ -240,6 +393,7 @@ export class LocalPlanRepository implements PlanRepository {
     return clonePlan(created)
   }
 
+  //合并补丁字段并更新指定计划
   async update(id: string, patch: Partial<PersonalPlanInput>): Promise<PersonalPlan> {
     const plans = this.readPlans()
     const index = plans.findIndex((plan) => plan.id === id)
@@ -255,6 +409,8 @@ export class LocalPlanRepository implements PlanRepository {
       startAt: patch.startAt !== undefined ? patch.startAt : current.startAt,
       endAt: patch.endAt !== undefined ? patch.endAt : current.endAt,
       status: patch.status !== undefined ? patch.status : current.status,
+      tags: patch.tags !== undefined ? patch.tags : current.tags,
+      images: patch.images !== undefined ? patch.images : current.images,
     })
 
     const updated: PersonalPlan = {
@@ -269,7 +425,9 @@ export class LocalPlanRepository implements PlanRepository {
     this.writePlans(nextPlans)
     return clonePlan(updated)
   }
+  //合并后整体走一遍校验，防止单独修改 startAt 或 endAt 后出现时间倒挂
 
+  //硬删除指定标识的个人计划
   async remove(id: string): Promise<void> {
     const plans = this.readPlans()
     const nextPlans = plans.filter((plan) => plan.id !== id)

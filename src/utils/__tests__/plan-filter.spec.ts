@@ -1,5 +1,5 @@
-//个人计划词条与日期筛选单元测试
-//二期新增状态或标签筛选时同步补齐用例。
+//个人计划词条、日期与标签筛选测试
+//二期新增筛选项时同步补齐用例。
 
 import { describe, expect, it } from 'vitest'
 
@@ -9,6 +9,7 @@ import {
   hasActivePlanFilter,
   isPlanActiveOnDate,
   matchesPlanKeyword,
+  matchesPlanTag,
 } from '../plan-filter'
 
 //构造本地时区时间戳辅助函数
@@ -31,6 +32,8 @@ function makePlan(
   return {
     note: '',
     status: 'not_started',
+    tags: [],
+    images: [],
     source: 'personal',
     startAt,
     endAt,
@@ -40,7 +43,7 @@ function makePlan(
   }
 }
 
-//验证词条、日期重叠与组合筛选逻辑
+//验证词条、日期与标签组合筛选
 describe('plan-filter', () => {
   const plans: PersonalPlan[] = [
     // 6/14 22:00 - 6/15 00:00（零点边界，不应命中 6/15）
@@ -134,5 +137,31 @@ describe('plan-filter', () => {
 
     const missed = filterPlans(plans, { keyword: '周报', date: june15 })
     expect(missed).toEqual([])
+  })
+
+  it('matches keyword in custom tags and filters by custom tag label', () => {
+    const taggedPlans: PersonalPlan[] = [
+      makePlan({
+        id: 'tagged-1',
+        title: '回复临时邮件',
+        tags: [{ id: 'tag-1', label: '紧急但不重要', color: '#D97706' }],
+      }),
+      makePlan({
+        id: 'tagged-2',
+        title: '重构核心架构',
+        tags: [{ id: 'tag-2', label: '重要不紧急', color: '#2563EB' }],
+      }),
+    ]
+
+    expect(hasActivePlanFilter({ tag: '紧急但不重要' })).toBe(true)
+    expect(matchesPlanKeyword(taggedPlans[0]!, '紧急但不重要')).toBe(true)
+    expect(matchesPlanTag(taggedPlans[0]!, '紧急但不重要')).toBe(true)
+    expect(matchesPlanTag(taggedPlans[1]!, '紧急但不重要')).toBe(false)
+
+    const byTag = filterPlans(taggedPlans, { tag: '紧急但不重要' })
+    expect(byTag.map((p) => p.id)).toEqual(['tagged-1'])
+
+    const combined = filterPlans(taggedPlans, { keyword: '架构', tag: '重要不紧急' })
+    expect(combined.map((p) => p.id)).toEqual(['tagged-2'])
   })
 })

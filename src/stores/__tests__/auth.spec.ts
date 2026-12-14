@@ -9,6 +9,7 @@ import {
   DEMO_ACCOUNT,
   LocalAccountRepository,
 } from '@/repositories/local-account-repository'
+import { createPasswordSalt, digestPassword } from '@/utils/password'
 import { SESSION_STORAGE_KEY } from '@/utils/session'
 import { AuthError, createAuthStore, useAuthStore } from '../auth'
 
@@ -203,14 +204,31 @@ describe('AuthStore', () => {
     expect(auth.isAdmin).toBe(false)
 
     auth.logout()
-    const adminSession = await auth.login('575026356@qq.com', 'zxy080714')
+    const adminTestSalt = createPasswordSalt()
+    const useAdminTestAuth = createAuthStore('auth-admin-login-test', {
+      repository: {
+        list: async () => [],
+        findByEmail: async (email) =>
+          email === ADMIN_ACCOUNT.email
+            ? {
+                ...ADMIN_ACCOUNT,
+                passwordSalt: adminTestSalt,
+                passwordDigest: digestPassword('test-admin-pass', adminTestSalt),
+              }
+            : null,
+        create: async (account) => account,
+      },
+    })
+    const adminAuth = useAdminTestAuth()
+    const adminSession = await adminAuth.login(ADMIN_ACCOUNT.email, 'test-admin-pass')
     expect(adminSession).toEqual({
       email: ADMIN_ACCOUNT.email,
       displayName: ADMIN_ACCOUNT.displayName,
       systemRole: 'admin',
     })
-    expect(auth.isAdmin).toBe(true)
-    expect(auth.hasRole(['admin'])).toBe(true)
+    expect(adminAuth.isAdmin).toBe(true)
+    expect(adminAuth.hasRole(['admin'])).toBe(true)
+    adminAuth.logout()
 
     auth.logout()
     await auth.register({

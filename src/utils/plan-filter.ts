@@ -1,12 +1,13 @@
-//个人计划词条与有效日期检索纯函数
-//二期切后端检索时可复用此筛选口径。
+//个人计划词条、日期与标签筛选纯函数
+//二期后端检索继续沿用此筛选口径。
 
-import type { PersonalPlan } from '@/types/TodoConstant'
+import type { PersonalPlan, PlanTag } from '@/types/TodoConstant'
 
 //定义列表筛选条件结构
 export interface PlanFilterCriteria {
   keyword?: string
   date?: number | null
+  tag?: string | null
 }
 
 //将检索词条拆分为规范化关键词列表
@@ -19,6 +20,11 @@ function tokenizeKeyword(keyword?: string): string[] {
     .filter((token) => token.length > 0)
 }
 //按任意空白分词并转小写，单词等价于普通子串，多词按 AND 组合匹配
+
+//规范化待筛选的标签名称
+function normalizeTagFilter(tag?: string | null): string {
+  return typeof tag === 'string' ? tag.trim().toLowerCase() : ''
+}
 
 //计算本地时区所选日期的半开区间边界
 function getLocalDateRange(dateTimestamp: number): { dayStart: number; nextDayStart: number } {
@@ -33,21 +39,41 @@ function getLocalDateRange(dateTimestamp: number): { dayStart: number; nextDaySt
 export function hasActivePlanFilter(criteria: PlanFilterCriteria): boolean {
   const hasKeyword = tokenizeKeyword(criteria.keyword).length > 0
   const hasDate = typeof criteria.date === 'number' && Number.isFinite(criteria.date)
-  return hasKeyword || hasDate
+  const hasTag = normalizeTagFilter(criteria.tag).length > 0
+  return hasKeyword || hasDate || hasTag
 }
 
-//判断计划标题或备注是否命中全部关键词
+//拼接待检索的计划文本内容
+function buildPlanSearchHaystack(
+  plan: Pick<PersonalPlan, 'title' | 'note'> & { tags?: readonly PlanTag[] },
+): string {
+  const tagText = Array.isArray(plan.tags) ? plan.tags.map((tag) => tag.label).join('\n') : ''
+  return `${plan.title}\n${plan.note}\n${tagText}`.toLowerCase()
+}
+//用换行拼接各字段，避免跨字段边界把标题末尾和备注/标签开头拼成误匹配词
+
+//校验计划是否命中全部关键词
 export function matchesPlanKeyword(
-  plan: Pick<PersonalPlan, 'title' | 'note'>,
+  plan: Pick<PersonalPlan, 'title' | 'note'> & { tags?: readonly PlanTag[] },
   keyword?: string,
 ): boolean {
   const tokens = tokenizeKeyword(keyword)
   if (tokens.length === 0) return true
 
-  const haystack = `${plan.title}\n${plan.note}`.toLowerCase()
+  const haystack = buildPlanSearchHaystack(plan)
   return tokens.every((token) => haystack.includes(token))
 }
-//用换行拼接标题与备注，避免跨字段边界把标题末尾和备注开头拼成误匹配词
+
+//校验计划是否包含指定标签
+export function matchesPlanTag(
+  plan: { tags?: readonly PlanTag[] },
+  tagLabel?: string | null,
+): boolean {
+  const normalizedTarget = normalizeTagFilter(tagLabel)
+  if (!normalizedTarget) return true
+  if (!Array.isArray(plan.tags) || plan.tags.length === 0) return false
+  return plan.tags.some((tag) => tag.label.trim().toLowerCase() === normalizedTarget)
+}
 
 //判断计划在指定本地日期内是否处于有效时段
 export function isPlanActiveOnDate(
@@ -60,7 +86,7 @@ export function isPlanActiveOnDate(
 }
 //采用半开区间 [dayStart, nextDayStart) 重叠判定，跨天计划可命中，零点刚结束的不误算
 
-//按词条与有效日期组合筛选个人计划
+//组合筛选个人计划列表
 export function filterPlans(
   plans: readonly PersonalPlan[],
   criteria: PlanFilterCriteria,
@@ -70,14 +96,15 @@ export function filterPlans(
     typeof criteria.date === 'number' && Number.isFinite(criteria.date)
       ? getLocalDateRange(criteria.date)
       : null
+  const normalizedTag = normalizeTagFilter(criteria.tag)
 
-  if (tokens.length === 0 && !dateRange) {
+  if (tokens.length === 0 && !dateRange && !normalizedTag) {
     return [...plans]
   }
 
   return plans.filter((plan) => {
     if (tokens.length > 0) {
-      const haystack = `${plan.title}\n${plan.note}`.toLowerCase()
+      const haystack = buildPlanSearchHaystack(plan)
       if (!tokens.every((token) => haystack.includes(token))) {
         return false
       }
@@ -85,6 +112,12 @@ export function filterPlans(
 
     if (dateRange) {
       if (!(plan.endAt > dateRange.dayStart && plan.startAt < dateRange.nextDayStart)) {
+        return false
+      }
+    }
+
+    if (normalizedTag) {
+      if (!matchesPlanTag(plan, normalizedTag)) {
         return false
       }
     }

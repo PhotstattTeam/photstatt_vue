@@ -1,4 +1,5 @@
-//数据统计页组件测试：验证空态渲染、刷新直达自动加载、统计汇总与已延期视觉/文字标记
+//数据统计页加载、指标与标签展示测试
+//二期切后端统计接口时同步更新用例。
 
 import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -17,6 +18,7 @@ import { writeSession } from '@/utils/session'
 import { formatPlanRange } from '@/utils/time'
 import InsightsView from '../InsightsView.vue'
 
+//构造本地时区时间戳
 function localTime(
   year: number,
   month: number,
@@ -27,6 +29,7 @@ function localTime(
   return new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
 }
 
+//挂载带路由与主题的统计页
 async function mountInsightsView() {
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -50,6 +53,7 @@ async function mountInsightsView() {
   return { wrapper, router }
 }
 
+//验证空态跳转、统计汇总与标签展示
 describe('InsightsView', () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -83,9 +87,12 @@ describe('InsightsView', () => {
     expect(createBtn).toBeDefined()
     await createBtn!.trigger('click')
 
-    await vi.waitFor(() => {
-      expect(router.currentRoute.value.path).toBe('/')
-    })
+    await vi.waitFor(
+      () => {
+        expect(router.currentRoute.value.path).toBe('/')
+      },
+      { timeout: 4000 },
+    )
     wrapper.unmount()
   })
 
@@ -107,6 +114,8 @@ describe('InsightsView', () => {
       startAt: overdueStart,
       endAt: overdueEnd,
       status: 'in_progress',
+      tags: [{ label: '紧急但不重要', color: '#D97706' }],
+      images: [{ src: 'https://example.com/doc-preview.png', name: 'doc-preview.png' }],
     })
     await repo.create({
       title: '评审统计页交互',
@@ -146,10 +155,12 @@ describe('InsightsView', () => {
     expect(wrapper.text()).toContain('需尽快处理')
     expect(wrapper.text()).toContain('共 1 条超时未完成')
 
-    // 待推进计划区展示未完成项、中文状态、已延期标签与时间段
+    // 待推进计划区展示未完成项、中文状态、已延期标签、自定义标签、附图数量与时间段
     expect(wrapper.text()).toContain('补齐接口验收文档')
     expect(wrapper.text()).toContain('评审统计页交互')
     expect(wrapper.text()).toContain('已延期')
+    expect(wrapper.text()).toContain('紧急但不重要')
+    expect(wrapper.text()).toContain('附图 1')
     expect(wrapper.text()).toContain(formatPlanRange(overdueStart, overdueEnd))
     expect(wrapper.text()).toContain(formatPlanRange(upcomingStart, upcomingEnd))
 

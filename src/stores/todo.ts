@@ -47,8 +47,10 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     //缓存当前绑定邮箱对应的仓储实例，避免每次增删改都重复 new 一遍
     let boundEmail = ''
     let repository: PlanRepository | null = null
-    //递增请求序号：每次拉取、写入或切换账号都会 +1，用来作废更早发出的慢请求
+    //递增请求序号与在途加载追踪：隔离异步读写并去重同账号并发加载
     let requestSeq = 0
+    let activeLoadSeq: number | null = null
+    let inFlightLoad: { email: string; seq: number; promise: Promise<PersonalPlan[]> } | null = null
 
     //构建指定邮箱的仓储实例（一期按邮箱分键存 localStorage，二期直接替换为后端仓储）
     function buildRepository(email: string): PlanRepository {
@@ -75,21 +77,30 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     //提示：这里做了一层惰性绑定——就算页面刷新后直接调用 load/create，也能按当前会话邮箱自动建好对应仓储
 
     //写操作前置检查：必须已登录才能操作个人计划
-    function requireRepository(): PlanRepository {
+    function requireRepository(): { email: string; repo: PlanRepository } {
+      const email = auth.currentEmail
       const repo = resolveRepository()
-      if (!repo) {
+      if (!email || !repo) {
         throw new PlanRepositoryError('VALIDATION_ERROR', '请先登录后再操作个人计划')
       }
-      return repo
+      return { email, repo }
     }
+
+    //作废在途加载并解除加载指示器
+    function invalidateInFlightLoad(): void {
+      activeLoadSeq = null
+      inFlightLoad = null
+      loading.value = false
+    }
+    //写操作推进 requestSeq 后立刻释放旧 load 的 loading，避免加载态永久卡死
 
     //清空内存中的计划列表并重置仓储绑定（注意：不会删除 localStorage 里的持久化数据）
     function clear(): void {
       requestSeq += 1
+      invalidateInFlightLoad()
       boundEmail = ''
       repository = null
       plans.value = []
-      loading.value = false
     }
 
     //从当前账号仓储拉取全部个人计划并按开始时间升序排序
@@ -101,38 +112,62 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
         return []
       }
 
-      const seq = ++requestSeq
-      loading.value = true
-      try {
-        const list = await repo.list()
-        //仅当请求仍属于最新批次且账号未切换时才回写内存
-        if (seq === requestSeq && auth.currentEmail === email) {
-          plans.value = sortPlansByStartAt(list)
-        }
-        return plans.value
-      } finally {
-        if (seq === requestSeq) {
-          loading.value = false
-        }
+      //同账号已有最新批次的在途拉取时直接复用，避免登录监听与首屏挂载重复请求
+      if (inFlightLoad && inFlightLoad.email === email && inFlightLoad.seq === requestSeq) {
+        return inFlightLoad.promise
       }
+
+      const seq = ++requestSeq
+      activeLoadSeq = seq
+      loading.value = true
+
+      const promise = (async () => {
+        try {
+          const list = await repo.list()
+          //仅当请求仍属于最新批次且账号未切换时才回写内存
+          if (seq === requestSeq && auth.currentEmail === email) {
+            plans.value = sortPlansByStartAt(list)
+          }
+          return plans.value
+        } finally {
+          if (activeLoadSeq === seq) {
+            activeLoadSeq = null
+            loading.value = false
+          }
+          if (inFlightLoad?.seq === seq) {
+            inFlightLoad = null
+          }
+        }
+      })()
+
+      inFlightLoad = { email, seq, promise }
+      return promise
     }
-    //提示：这里的 seq + email 双重校验是为了防异步串台——比如 A 账号的 load 还没返回就切到 B 账号或登出了，老请求回来时直接丢弃，既不覆盖新数据也不把新请求的 loading 提前关掉
+    //提示：activeLoadSeq 与 requestSeq 解耦，既防慢请求覆盖新数据，也确保中途穿插写操作时 loading 不会卡死
 
     //新建个人计划，成功后直接同步并重排内存列表
     async function create(input: PersonalPlanInput): Promise<PersonalPlan> {
-      const repo = requireRepository()
+      const { email, repo } = requireRepository()
       const created = await repo.create(input)
+      if (auth.currentEmail !== email) {
+        return created
+      }
       requestSeq += 1
+      invalidateInFlightLoad()
       plans.value = sortPlansByStartAt([...plans.value, created])
       return created
     }
-    //提示：先等 repo.create 落盘成功再改内存，这样存储配额满报错时内存列表不会被脏数据污染；requestSeq += 1 用于作废此前尚未返回的旧 load
+    //提示：等待落盘后校验当前邮箱未切换再写内存，避免二期慢接口切号时把旧账号数据串入新账号列表
 
     //部分更新个人计划，成功后替换内存对应项并重新按开始时间排序
     async function update(id: string, patch: Partial<PersonalPlanInput>): Promise<PersonalPlan> {
-      const repo = requireRepository()
+      const { email, repo } = requireRepository()
       const updated = await repo.update(id, patch)
+      if (auth.currentEmail !== email) {
+        return updated
+      }
       requestSeq += 1
+      invalidateInFlightLoad()
 
       const exists = plans.value.some((plan) => plan.id === id)
       const nextPlans = exists
@@ -145,9 +180,13 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
 
     //硬删除个人计划，成功后同步从内存列表移除
     async function remove(id: string): Promise<void> {
-      const repo = requireRepository()
+      const { email, repo } = requireRepository()
       await repo.remove(id)
+      if (auth.currentEmail !== email) {
+        return
+      }
       requestSeq += 1
+      invalidateInFlightLoad()
       plans.value = plans.value.filter((plan) => plan.id !== id)
     }
 
@@ -169,6 +208,7 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
           return
         }
         requestSeq += 1
+        invalidateInFlightLoad()
         boundEmail = nextEmail
         repository = buildRepository(nextEmail)
         plans.value = []

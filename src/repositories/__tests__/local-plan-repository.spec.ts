@@ -1,3 +1,6 @@
+//本地个人计划仓储 CRUD 与兼容测试
+//二期切后端仓储后移除本测试文件。
+
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { FIVE_MINUTES_MS } from '@/utils/time'
@@ -8,10 +11,12 @@ import {
 } from '../local-plan-repository'
 import { PlanRepositoryError } from '../plan-repository'
 
+//构造本地测试时间戳
 function ts(hour: number, minute: number, second = 0): number {
   return new Date(2026, 10, 30, hour, minute, second).getTime()
 }
 
+//验证增删改查、隔离与标签图片兼容
 describe('LocalPlanRepository', () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -212,5 +217,63 @@ describe('LocalPlanRepository', () => {
     expect(loaded).toHaveLength(1)
     expect(loaded[0]?.id).toBe('valid-1')
     expect(loaded[0]?.source).toBe('personal')
+    expect(loaded[0]?.tags).toEqual([])
+    expect(loaded[0]?.images).toEqual([])
+  })
+
+  it('persists custom colored tags and images, preserves them on partial updates and validates inputs', async () => {
+    const repo = new LocalPlanRepository('alice@example.com')
+
+    const created = await repo.create({
+      title: '准备需求评审材料',
+      note: '附上原型图',
+      startAt: ts(9, 0),
+      endAt: ts(10, 0),
+      status: 'not_started',
+      tags: [{ label: '紧急但不重要', color: '#d97706' }],
+      images: [{ src: 'https://example.com/wireframe.png', name: 'wireframe.png' }],
+    })
+
+    expect(created.tags).toHaveLength(1)
+    expect(created.tags[0]?.label).toBe('紧急但不重要')
+    expect(created.tags[0]?.color).toBe('#D97706')
+    expect(created.images).toHaveLength(1)
+    expect(created.images[0]?.src).toBe('https://example.com/wireframe.png')
+
+    //局部更新状态时应完整保留标签与图片
+    const toggled = await repo.update(created.id, { status: 'completed' })
+    expect(toggled.tags).toEqual(created.tags)
+    expect(toggled.images).toEqual(created.images)
+
+    //更新标签颜色与清空图片
+    const edited = await repo.update(created.id, {
+      tags: [{ id: created.tags[0]!.id, label: '紧急但不重要', color: '#7C3AED' }],
+      images: [],
+    })
+    expect(edited.tags[0]?.color).toBe('#7C3AED')
+    expect(edited.images).toEqual([])
+
+    //拒绝非法标签颜色与不安全图片协议
+    await expect(
+      repo.create({
+        title: '坏颜色',
+        note: '',
+        startAt: ts(11, 0),
+        endAt: ts(12, 0),
+        status: 'not_started',
+        tags: [{ label: '测试', color: 'not-a-color' }],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+
+    await expect(
+      repo.create({
+        title: '危险图片',
+        note: '',
+        startAt: ts(11, 0),
+        endAt: ts(12, 0),
+        status: 'not_started',
+        images: [{ src: 'javascript:alert(1)', name: 'xss.png' }],
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
 })

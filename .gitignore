@@ -41,3 +41,6 @@ __screenshots__/
 # Local development guides
 docs/phase-1-guide.md
 docs/lab-sync-guide.md
+
+# Local agent instructions
+AGENTS.md

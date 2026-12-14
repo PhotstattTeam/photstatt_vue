@@ -2,7 +2,7 @@
 //个人 Todo 首页与列表操作编排
 //二期保留页面结构，按需扩展计划组与日历入口
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   UiButton,
   UiCard,
@@ -20,11 +20,18 @@ import {
 import { UiDatePicker } from 'photstatt-ui/date-picker'
 
 import StateCharacterCard from '@/components/common/StateCharacterCard.vue'
+import PlanTagBadge from '@/components/todo/PlanTagBadge.vue'
 import TodoEditorDrawer from '@/components/todo/TodoEditorDrawer.vue'
 import { PlanRepositoryError } from '@/repositories/plan-repository'
 import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
-import { PLAN_STATUS_LABELS, type PersonalPlan, type PlanStatus } from '@/types/TodoConstant'
+import {
+  PLAN_STATUS_LABELS,
+  type PersonalPlan,
+  type PlanImage,
+  type PlanStatus,
+} from '@/types/TodoConstant'
+import { collectUniquePlanTags } from '@/utils/plan'
 import { filterPlans, hasActivePlanFilter } from '@/utils/plan-filter'
 import {
   getHighestPlanUrgency,
@@ -53,29 +60,49 @@ const message = useMessage()
 const urgencyNow = ref(Date.now())
 //挂载与保存后刷新基准时间，避免同次渲染内状态闪烁
 
-//维护抽屉、删除弹窗与单行勾选状态
+//维护抽屉、删除弹窗、图片预览与单行勾选状态
 const drawerVisible = ref(false)
 const editingPlan = ref<PersonalPlan | null>(null)
 const deleteTarget = ref<PersonalPlan | null>(null)
 const deleting = ref(false)
 const togglingIds = ref<Set<string>>(new Set())
+const previewVisible = ref(false)
+const previewImages = ref<PlanImage[]>([])
+const previewIndex = ref(0)
 //用 deleteTarget 是否为空直接控制弹窗开关，避免目标与显隐状态不同步
 
-//维护词条与有效日期检索状态
+//维护词条、有效日期与自定义标签检索状态
 const searchKeyword = ref('')
 const filterDate = ref<number | null>(null)
+const selectedTag = ref<string | null>(null)
+
+//汇总当前账号全部唯一标签
+const availableTags = computed(() => collectUniquePlanTags(todoStore.plans))
+
+//标签被删光时自动清除筛选
+watch(availableTags, (tags) => {
+  if (!selectedTag.value) return
+  const normalized = selectedTag.value.trim().toLowerCase()
+  const stillExists = tags.some((tag) => tag.label.trim().toLowerCase() === normalized)
+  if (!stillExists) {
+    selectedTag.value = null
+  }
+})
+//避免计划修改或删除后页面一直卡在无匹配结果态
 
 //计算当前筛选状态与过滤后的计划列表
 const isFiltering = computed(() =>
   hasActivePlanFilter({
     keyword: searchKeyword.value,
     date: filterDate.value,
+    tag: selectedTag.value,
   }),
 )
 const filteredPlans = computed(() =>
   filterPlans(todoStore.plans, {
     keyword: searchKeyword.value,
     date: filterDate.value,
+    tag: selectedTag.value,
   }),
 )
 //筛选仅作用于列表展示，顶部汇总统计仍反映当前账号全局数据
@@ -97,10 +124,40 @@ function getRowUrgency(plan: PersonalPlan): PlanUrgency {
 //派生当前账号展示名称
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
 
-//一键清空词条与日期筛选条件
+//清空词条、日期与标签筛选
 function clearFilters(): void {
   searchKeyword.value = ''
   filterDate.value = null
+  selectedTag.value = null
+}
+
+//切换当前自定义标签筛选
+function toggleTagFilter(label: string): void {
+  const normalized = label.trim().toLowerCase()
+  if (selectedTag.value?.trim().toLowerCase() === normalized) {
+    selectedTag.value = null
+  } else {
+    selectedTag.value = label
+  }
+}
+
+//打开并控制列表图片大图预览弹窗
+const currentPreviewImage = computed<PlanImage | null>(() => {
+  if (!previewVisible.value || previewImages.value.length === 0) return null
+  const safeIdx = Math.min(Math.max(previewIndex.value, 0), previewImages.value.length - 1)
+  return previewImages.value[safeIdx] ?? null
+})
+
+function openImagePreview(images: readonly PlanImage[], index: number): void {
+  previewImages.value = [...images]
+  previewIndex.value = index
+  previewVisible.value = true
+}
+
+function stepPreviewImage(delta: number): void {
+  const total = previewImages.value.length
+  if (total <= 1) return
+  previewIndex.value = (previewIndex.value + delta + total) % total
 }
 
 //挂载时拉取当前邮箱名下计划
@@ -255,8 +312,8 @@ async function confirmDelete(): Promise<void> {
               v-model="searchKeyword"
               type="search"
               clearable
-              placeholder="按标题或备注检索计划..."
-              :input-props="{ 'aria-label': '按标题或备注检索计划' }"
+              placeholder="按标题、内容描述或标签检索计划..."
+              :input-props="{ 'aria-label': '按标题、内容描述或标签检索计划' }"
             />
           </div>
 
@@ -278,6 +335,35 @@ async function confirmDelete(): Promise<void> {
           >
             清空筛选
           </UiButton>
+        </div>
+
+        <div
+          v-if="todoStore.plans.length > 0 && availableTags.length > 0"
+          class="todo-tag-bar"
+          role="group"
+          aria-label="按自定义标签筛选"
+        >
+          <UiText level="meta" tag="span" class="todo-tag-bar__label">标签筛选</UiText>
+          <div class="todo-tag-bar__list">
+            <button
+              type="button"
+              class="ak-tag ui-tag ui-tag--small todo-tag-bar__all"
+              :class="{ 'todo-tag-bar__all--active': selectedTag === null }"
+              :aria-pressed="selectedTag === null"
+              @click="selectedTag = null"
+            >
+              全部
+            </button>
+            <PlanTagBadge
+              v-for="tag in availableTags"
+              :key="tag.id"
+              :label="tag.label"
+              :color="tag.color"
+              clickable
+              :active="selectedTag?.trim().toLowerCase() === tag.label.trim().toLowerCase()"
+              @click="toggleTagFilter(tag.label)"
+            />
+          </div>
         </div>
 
         <UiSpin :show="todoStore.loading" description="正在加载个人计划...">
@@ -352,9 +438,48 @@ async function confirmDelete(): Promise<void> {
                   {{ formatPlanRange(plan.startAt, plan.endAt) }}
                 </UiText>
 
+                <div
+                  v-if="plan.tags.length > 0"
+                  class="todo-item__tags"
+                  aria-label="自定义标签"
+                >
+                  <PlanTagBadge
+                    v-for="tag in plan.tags"
+                    :key="tag.id"
+                    :label="tag.label"
+                    :color="tag.color"
+                    clickable
+                    :active="selectedTag?.trim().toLowerCase() === tag.label.trim().toLowerCase()"
+                    :title="`按标签「${tag.label}」筛选`"
+                    @click="toggleTagFilter(tag.label)"
+                  />
+                </div>
+
                 <UiText v-if="plan.note" level="body" tag="p" class="todo-item__note">
                   {{ plan.note }}
                 </UiText>
+
+                <ul
+                  v-if="plan.images.length > 0"
+                  class="todo-item__images"
+                  aria-label="计划图片附件"
+                >
+                  <li v-for="(image, imgIndex) in plan.images" :key="image.id">
+                    <button
+                      type="button"
+                      class="todo-item__thumb-btn"
+                      :aria-label="`查看大图：${image.name}`"
+                      @click="openImagePreview(plan.images, imgIndex)"
+                    >
+                      <img
+                        class="todo-item__thumb"
+                        :src="image.src"
+                        :alt="image.name"
+                        loading="lazy"
+                      />
+                    </button>
+                  </li>
+                </ul>
               </div>
 
               <div class="todo-item__actions">
@@ -386,6 +511,51 @@ async function confirmDelete(): Promise<void> {
         :plan="editingPlan"
         @saved="handleDrawerSaved"
       />
+
+      <UiModal
+        :show="currentPreviewImage !== null"
+        eyebrow="IMAGE PREVIEW"
+        :title="currentPreviewImage?.name ?? '图片预览'"
+        width="min(48rem, 96vw)"
+        @update:show="(v) => !v && (previewVisible = false)"
+      >
+        <div v-if="currentPreviewImage" class="preview-stage">
+          <img
+            class="preview-stage__img"
+            :src="currentPreviewImage.src"
+            :alt="currentPreviewImage.name"
+          />
+        </div>
+
+        <template #footer>
+          <div class="preview-footer">
+            <UiText level="meta" tag="span" class="preview-footer__counter">
+              第 {{ previewIndex + 1 }} / {{ previewImages.length }} 张
+            </UiText>
+            <div class="preview-footer__actions">
+              <UiButton
+                v-if="previewImages.length > 1"
+                attr-type="button"
+                secondary
+                @click="stepPreviewImage(-1)"
+              >
+                上一张
+              </UiButton>
+              <UiButton
+                v-if="previewImages.length > 1"
+                attr-type="button"
+                secondary
+                @click="stepPreviewImage(1)"
+              >
+                下一张
+              </UiButton>
+              <UiButton attr-type="button" type="primary" @click="previewVisible = false">
+                关闭
+              </UiButton>
+            </div>
+          </div>
+        </template>
+      </UiModal>
 
       <UiModal
         :show="deleteTarget !== null"
@@ -524,6 +694,55 @@ async function confirmDelete(): Promise<void> {
   flex: none;
 }
 
+.todo-tag-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2) var(--ui-space-3);
+  margin-bottom: var(--ui-space-4);
+  padding-bottom: var(--ui-space-3);
+  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
+}
+
+.todo-tag-bar__label {
+  flex: none;
+  color: var(--ui-color-muted);
+}
+
+.todo-tag-bar__list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
+
+.todo-tag-bar__all {
+  --ak-tag-signal: var(--ui-color-disabled);
+  border-radius: var(--ui-radius, 0);
+  cursor: pointer;
+  transition:
+    background-color var(--ui-motion-fast) var(--ui-ease-standard),
+    border-color var(--ui-motion-fast) var(--ui-ease-standard),
+    transform var(--ui-motion-fast) var(--ui-ease-standard);
+}
+
+.todo-tag-bar__all:hover {
+  --ak-tag-signal: var(--ui-color-accent);
+  border-color: var(--ui-color-accent);
+  transform: translateY(-1px);
+}
+
+.todo-tag-bar__all--active {
+  --ak-tag-signal: var(--ui-color-accent);
+  --ak-tag-surface: var(--ui-color-accent);
+  --ak-tag-text: #f3f4ef;
+  border-color: var(--ui-color-accent);
+}
+
+.todo-tag-bar__all--active::before {
+  background: color-mix(in srgb, #f3f4ef 85%, transparent);
+}
+
 .todo-search-empty {
   margin-top: var(--ui-space-2);
 }
@@ -597,11 +816,60 @@ async function confirmDelete(): Promise<void> {
   color: var(--ui-color-muted);
 }
 
+.todo-item__tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-top: var(--ui-space-1);
+}
+
 .todo-item__note {
   margin: var(--ui-space-1) 0 0;
   color: var(--ui-color-muted-strong);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.todo-item__images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
+  margin: var(--ui-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.todo-item__thumb-btn {
+  display: block;
+  width: 3.75rem;
+  height: 3.75rem;
+  padding: 0;
+  overflow: hidden;
+  border: var(--ui-border-width) solid var(--ui-color-line-strong);
+  border-radius: var(--ui-radius, 0);
+  background: var(--ui-surface-subtle);
+  cursor: zoom-in;
+  transition:
+    border-color var(--ui-motion-fast) var(--ui-ease-standard),
+    transform var(--ui-motion-fast) var(--ui-ease-standard);
+}
+
+.todo-item__thumb-btn:hover {
+  border-color: var(--ui-color-accent);
+  transform: translateY(-1px);
+}
+
+.todo-item__thumb-btn:focus-visible {
+  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
+  outline-offset: 2px;
+}
+
+.todo-item__thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .todo-item__actions {
@@ -632,6 +900,46 @@ async function confirmDelete(): Promise<void> {
   justify-content: flex-end;
   gap: var(--ui-space-3);
   width: 100%;
+}
+
+.preview-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 14rem;
+  max-height: 68vh;
+  padding: var(--ui-space-2);
+  border: var(--ui-border-width) solid
+    color-mix(in srgb, var(--ui-color-text-on-dark) 16%, transparent);
+  border-radius: var(--ui-radius, 0);
+  background: color-mix(in srgb, var(--ui-color-ink) 72%, #000);
+  overflow: hidden;
+}
+
+.preview-stage__img {
+  display: block;
+  max-width: 100%;
+  max-height: 64vh;
+  object-fit: contain;
+}
+
+.preview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  width: 100%;
+}
+
+.preview-footer__counter {
+  color: color-mix(in srgb, var(--ui-color-text-on-dark) 72%, transparent);
+}
+
+.preview-footer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-2);
 }
 
 @media (max-width: 640px) {

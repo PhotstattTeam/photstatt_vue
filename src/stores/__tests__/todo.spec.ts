@@ -1,10 +1,11 @@
 //本文件用于测试 TodoStore：覆盖加载排序、增删改、完成勾选、登出清空内存、多账号隔离及存储失败处理
 
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PLANS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-repository'
-import { PlanRepositoryError } from '@/repositories/plan-repository'
+import { PlanRepositoryError, type PlanRepository } from '@/repositories/plan-repository'
+import type { PersonalPlan, PersonalPlanInput } from '@/types/TodoConstant'
 import { useAuthStore } from '../auth'
 import { createTodoStore, useTodoStore } from '../todo'
 
@@ -222,5 +223,108 @@ describe('TodoStore', () => {
     })
 
     expect(brokenTodo.plans).toEqual([])
+  })
+
+  it('deduplicates concurrent loads, clears loading on interleaved writes, and ignores stale writes after logout', async () => {
+    const auth = useAuthStore()
+    await auth.login('demo@photstatt.local', 'demo12345')
+
+    let resolveList!: (plans: PersonalPlan[]) => void
+    let resolveSlowCreate!: (plan: PersonalPlan) => void
+    const listSpy = vi.fn<() => Promise<PersonalPlan[]>>(
+      () =>
+        new Promise<PersonalPlan[]>((resolve) => {
+          resolveList = resolve
+        }),
+    )
+
+    let createCount = 0
+    const fakeRepo: PlanRepository = {
+      list: listSpy,
+      get: async () => null,
+      create: (input: PersonalPlanInput) => {
+        createCount += 1
+        const created: PersonalPlan = {
+          id: `plan-async-${createCount}`,
+          title: input.title,
+          note: input.note,
+          startAt: input.startAt,
+          endAt: input.endAt,
+          status: input.status,
+          tags: [],
+          images: [],
+          source: 'personal',
+          createdAt: 1000 + createCount,
+          updatedAt: 1000 + createCount,
+        }
+        if (createCount === 1) {
+          return Promise.resolve(created)
+        }
+        return new Promise<PersonalPlan>((resolve) => {
+          resolveSlowCreate = () => resolve(created)
+        })
+      },
+      update: async () => {
+        throw new Error('not used')
+      },
+      remove: async () => {},
+    }
+
+    const useAsyncTodo = createTodoStore('todo-async-concurrency', {
+      createRepository: () => fakeRepo,
+    })
+    const asyncTodo = useAsyncTodo()
+
+    //并发两次 load 仅触发一次底层 list 请求
+    const firstLoad = asyncTodo.load()
+    const secondLoad = asyncTodo.load()
+    expect(asyncTodo.loading).toBe(true)
+    expect(listSpy).toHaveBeenCalledTimes(1)
+
+    //加载尚未结束时穿插写操作，不应导致 loading 永久卡死
+    const created = await asyncTodo.create({
+      title: '穿插新建计划',
+      note: '',
+      startAt: ts(9, 0),
+      endAt: ts(10, 0),
+      status: 'not_started',
+    })
+    expect(asyncTodo.loading).toBe(false)
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([created.id])
+
+    //旧 load 返回后应被丢弃，不覆盖新数据且保持 loading 为 false
+    resolveList([
+      {
+        id: 'stale-plan',
+        title: '过期拉取数据',
+        note: '',
+        startAt: ts(8, 0),
+        endAt: ts(9, 0),
+        status: 'not_started',
+        tags: [],
+        images: [],
+        source: 'personal',
+        createdAt: 500,
+        updatedAt: 500,
+      },
+    ])
+    await Promise.all([firstLoad, secondLoad])
+    expect(asyncTodo.loading).toBe(false)
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([created.id])
+
+    //慢速写操作期间登出，写操作完成后不应污染已清空的列表
+    const slowCreatePromise = asyncTodo.create({
+      title: '登出前慢写入',
+      note: '',
+      startAt: ts(11, 0),
+      endAt: ts(12, 0),
+      status: 'not_started',
+    })
+    auth.logout()
+    expect(asyncTodo.plans).toEqual([])
+
+    resolveSlowCreate({} as PersonalPlan)
+    await slowCreatePromise
+    expect(asyncTodo.plans).toEqual([])
   })
 })

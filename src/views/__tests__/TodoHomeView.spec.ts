@@ -1,5 +1,5 @@
-//Todo 首页词条与日期检索组件测试
-//二期新增状态或分组筛选时在此扩展交互用例。
+//Todo 首页筛选、标签与图片预览测试
+//二期新增分组筛选时同步补充用例。
 
 import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -47,7 +47,7 @@ async function mountTodoHomeView() {
   return wrapper
 }
 
-//验证词条筛选、日期筛选、双空态与一键清空
+//验证筛选、紧急度预警、标签与大图预览
 describe('TodoHomeView search and date filter', () => {
   const email = 'search@photstatt.local'
 
@@ -164,5 +164,65 @@ describe('TodoHomeView search and date filter', () => {
     expect(overdueWrapper.find('.todo-item--overdue').exists()).toBe(true)
     expect(overdueWrapper.text()).toContain('已逾期')
     overdueWrapper.unmount()
+  })
+
+  it('renders custom colored tags and thumbnails, filters by tag and opens image preview modal', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal ??= function showModal() {
+        this.setAttribute('open', '')
+      }
+      HTMLDialogElement.prototype.close ??= function close() {
+        this.removeAttribute('open')
+      }
+    }
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '处理临时审批',
+      note: '附截图留档',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'not_started',
+      tags: [{ label: '紧急但不重要', color: '#D97706' }],
+      images: [{ src: 'https://example.com/approval.png', name: 'approval.png' }],
+    })
+    await repo.create({
+      title: '整理季度路线图',
+      note: '长期规划',
+      startAt: localTime(2026, 6, 16, 10, 0),
+      endAt: localTime(2026, 6, 16, 12, 0),
+      status: 'in_progress',
+      tags: [{ label: '重要不紧急', color: '#2563EB' }],
+    })
+
+    const wrapper = await mountTodoHomeView()
+
+    //展示标签筛选条与计划内自定义颜色标签
+    expect(wrapper.find('.todo-tag-bar').exists()).toBe(true)
+    expect(wrapper.findAll('.todo-item')).toHaveLength(2)
+    expect(wrapper.find('.todo-item__tags').text()).toContain('紧急但不重要')
+
+    //点击标签筛选条中的「紧急但不重要」过滤列表
+    const filterTag = wrapper
+      .findAll('.todo-tag-bar .plan-tag')
+      .find((node) => node.text().includes('紧急但不重要'))
+    expect(filterTag).toBeDefined()
+    await filterTag!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+    expect(wrapper.find('.todo-item__title').text()).toBe('处理临时审批')
+
+    //点击缩略图打开大图预览弹窗
+    const thumbBtn = wrapper.find('.todo-item__thumb-btn')
+    expect(thumbBtn.exists()).toBe(true)
+    await thumbBtn.trigger('click')
+    await flushPromises()
+
+    const previewImg = wrapper.find('.preview-stage__img')
+    expect(previewImg.exists()).toBe(true)
+    expect(previewImg.attributes('src')).toBe('https://example.com/approval.png')
+
+    wrapper.unmount()
   })
 })

@@ -1,4 +1,5 @@
-//个人计划统计纯函数单元测试：覆盖空列表、四态统计、已延期判定、跨天重叠与排期时长
+//个人计划统计与时间分布单元测试
+//二期扩展项目统计时同步补充用例。
 
 import { describe, expect, it } from 'vitest'
 
@@ -13,6 +14,7 @@ import {
   isPlanOverdue,
 } from '../plan-insights'
 
+//构造本地时区时间戳
 function localTime(
   year: number,
   month: number,
@@ -23,6 +25,7 @@ function localTime(
   return new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
 }
 
+//构造测试用个人计划实体
 function makePlan(
   overrides: Partial<PersonalPlan> & { id: string; status: PlanStatus },
 ): PersonalPlan {
@@ -33,6 +36,8 @@ function makePlan(
     note: '',
     startAt: defaultStart,
     endAt: defaultEnd,
+    tags: [],
+    images: [],
     source: 'personal',
     createdAt: defaultStart - 60_000,
     updatedAt: defaultStart - 60_000,
@@ -40,6 +45,7 @@ function makePlan(
   }
 }
 
+//验证汇总统计、延期判定与时间轴
 describe('plan-insights', () => {
   const now = localTime(2026, 6, 15, 14, 0)
 

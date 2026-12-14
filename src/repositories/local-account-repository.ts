@@ -33,16 +33,17 @@ export const DEMO_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
 
 //定义内置 0 级系统管理员账号常量
 const ADMIN_ACCOUNT_SALT = '70686f7473746174742d61646d696e30'
+const ADMIN_ACCOUNT_DIGEST = 'ee0d7259742aa5c7'
 
 export const ADMIN_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
   email: PRESET_ADMIN_EMAIL,
   displayName: '系统管理员',
   passwordSalt: ADMIN_ACCOUNT_SALT,
-  passwordDigest: digestPassword('zxy080714', ADMIN_ACCOUNT_SALT),
+  passwordDigest: ADMIN_ACCOUNT_DIGEST,
   createdAt: 1763860000001,
   systemRole: 'admin',
 })
-//登录页不提供管理员快捷按钮，仅限手动输入凭据登录
+//登录页不提供管理员快捷按钮，预计算摘要避免源码留存明文密码
 
 //定义本地账号表载荷与构造配置
 interface StoredAccountPayload {

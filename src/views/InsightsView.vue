@@ -22,6 +22,7 @@ import {
   UiTitle,
 } from 'photstatt-ui'
 
+import PlanTagBadge from '@/components/todo/PlanTagBadge.vue'
 import {
   PLANS_STORAGE_KEY_PREFIX,
   PLANS_STORAGE_VERSION,
@@ -355,6 +356,15 @@ onMounted(() => {
                       <UiTag v-else-if="isDeadlineSoonItem(item)" type="warning" size="small">
                         24h 内截止
                       </UiTag>
+                      <UiTag v-if="(item.plan.images?.length ?? 0) > 0" type="default" size="small">
+                        附图 {{ item.plan.images.length }}
+                      </UiTag>
+                      <PlanTagBadge
+                        v-for="tag in item.plan.tags ?? []"
+                        :key="tag.id"
+                        :label="tag.label"
+                        :color="tag.color"
+                      />
                     </UiFlex>
                   </div>
 
@@ -410,6 +420,15 @@ onMounted(() => {
                         {{ PLAN_STATUS_LABELS[item.plan.status] }}
                       </UiTag>
                       <UiTag v-if="item.overdue" type="error" size="small">已延期</UiTag>
+                      <UiTag v-if="(item.plan.images?.length ?? 0) > 0" type="default" size="small">
+                        附图 {{ item.plan.images.length }}
+                      </UiTag>
+                      <PlanTagBadge
+                        v-for="tag in item.plan.tags ?? []"
+                        :key="tag.id"
+                        :label="tag.label"
+                        :color="tag.color"
+                      />
                     </UiFlex>
                     <UiText
                       v-if="item.plan.note"
