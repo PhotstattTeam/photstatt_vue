@@ -1,6 +1,37 @@
-/*应用全局样式入口、画布底色与滚动条修复*/
+/*应用全局样式入口、Tailwind 主题桥接、画布底色与滚动条修复*/
 /*二期调整主题画布色时同步复用 --ui-surface-canvas。*/
 @import "tailwindcss";
+
+/*将 Tailwind dark: 变体绑定到 photstatt-ui 的 [data-ui-theme='dark'] 属性*/
+@custom-variant dark (&:where([data-ui-theme='dark'], [data-ui-theme='dark'] *));
+
+/*将 photstatt-ui 的 --ui-* 变量桥接为 Tailwind 工具类色板与圆角*/
+@theme inline {
+  --color-canvas: var(--ui-surface-canvas);
+  --color-paper: var(--ui-color-paper);
+  --color-panel: var(--ui-surface-panel);
+  --color-subtle: var(--ui-surface-subtle);
+  --color-hover: var(--ui-surface-hover);
+  --color-ink: var(--ui-color-text-on-light);
+  --color-ink-solid: var(--ui-color-ink);
+  --color-on-dark: var(--ui-color-text-on-dark);
+  --color-muted: var(--ui-color-muted);
+  --color-muted-strong: var(--ui-color-muted-strong);
+  --color-accent: var(--ui-color-accent);
+  --color-info: var(--ui-color-info);
+  --color-warning: var(--ui-color-warning);
+  --color-danger: var(--ui-color-danger);
+  --color-success: var(--ui-color-success);
+  --color-line: var(--ui-color-line);
+  --color-line-soft: var(--ui-color-line-soft);
+  --color-line-strong: var(--ui-color-line-strong);
+  --color-focus-ring: var(--ui-focus-ring);
+  --color-action-primary-bg: var(--ui-action-primary-bg);
+  --color-action-primary-text: var(--ui-action-primary-text);
+  --radius-ui: var(--ui-radius);
+  --radius-control: var(--ui-control-radius);
+  --radius-tag: var(--ui-tag-radius);
+}
 
 /*同步三层根容器底色并锁定滚动条挂载态*/
 html {

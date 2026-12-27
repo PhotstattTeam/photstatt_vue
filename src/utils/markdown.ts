@@ -5,14 +5,21 @@ import DOMPurify from 'dompurify'
 import MarkdownIt from 'markdown-it'
 
 import {
-  DOC_CATEGORY_IDS,
   DOC_COVER_VARIANTS,
+  isDocCategoryId,
   isDocVisibility,
   type DocArticle,
   type DocCategoryId,
   type DocCoverVariant,
   type DocVisibility,
 } from '@/types/Docs'
+import {
+  hasAsciiControlChars,
+  isSafeHttpUrl,
+  isSafeRasterDataImageUrl,
+  isSafeRootRelativePath,
+  normalizeBaseUrl,
+} from '@/utils/url'
 
 //定义 Frontmatter 解析结果
 export interface ParsedFrontmatter {
@@ -50,33 +57,64 @@ const DEFAULT_PUBLISHED_AT = '1970-01-01'
 const DEFAULT_CATEGORY_ID: DocCategoryId = 'guides'
 const DEFAULT_COVER_VARIANT: DocCoverVariant = 'blueprint'
 
-//判断未知值是否为合法文档分类标识
-function isCategoryId(value: string): value is DocCategoryId {
-  return (DOC_CATEGORY_IDS as readonly string[]).includes(value)
-}
-
 //判断未知值是否为合法封面主题
 function isCoverVariant(value: string): value is DocCoverVariant {
   return (DOC_COVER_VARIANTS as readonly string[]).includes(value)
 }
 
-//规范化站点基础路径
-function normalizeBaseUrl(raw?: string): string {
-  const base = (raw ?? import.meta.env.BASE_URL ?? '/').trim()
-  if (!base) return '/'
-  return base.endsWith('/') ? base : `${base}/`
+//去除未加引号 YAML 标量末尾的空白加 # 注释
+function stripInlineYamlComment(raw: string): string {
+  const commentMatch = /[ \t]+#/.exec(raw)
+  return commentMatch ? raw.slice(0, commentMatch.index).trim() : raw
 }
 
-//去除 YAML 标量首尾成对引号
-function unquoteYamlValue(raw: string): string {
+//解析简易 YAML 标量（支持成对单双引号与行尾注释剥离）
+function parseYamlScalar(raw: string): string {
   const trimmed = raw.trim()
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
-  ) {
-    return trimmed.slice(1, -1).trim()
+  if (!trimmed) return ''
+
+  if (trimmed.startsWith('"')) {
+    let value = ''
+    for (let index = 1; index < trimmed.length; index += 1) {
+      const char = trimmed[index]
+      if (char === '\\' && index + 1 < trimmed.length) {
+        const next = trimmed[index + 1]
+        if (next === '"' || next === '\\') {
+          value += next
+          index += 1
+          continue
+        }
+      }
+      if (char === '"') {
+        const trailing = trimmed.slice(index + 1).trim()
+        if (!trailing || trailing.startsWith('#')) {
+          return value.trim()
+        }
+        break
+      }
+      value += char
+    }
+  } else if (trimmed.startsWith("'")) {
+    let value = ''
+    for (let index = 1; index < trimmed.length; index += 1) {
+      const char = trimmed[index]
+      if (char === "'" && trimmed[index + 1] === "'") {
+        value += "'"
+        index += 1
+        continue
+      }
+      if (char === "'") {
+        const trailing = trimmed.slice(index + 1).trim()
+        if (!trailing || trailing.startsWith('#')) {
+          return value.trim()
+        }
+        break
+      }
+      value += char
+    }
   }
-  return trimmed
+
+  return stripInlineYamlComment(trimmed)
 }
 
 //解析简易扁平 YAML Frontmatter 键值对
@@ -101,7 +139,7 @@ export function parseFrontmatter(raw: string): ParsedFrontmatter {
     if (separatorIndex <= 0) continue
 
     const key = trimmed.slice(0, separatorIndex).trim()
-    const value = unquoteYamlValue(trimmed.slice(separatorIndex + 1))
+    const value = parseYamlScalar(trimmed.slice(separatorIndex + 1))
     if (key) {
       attributes[key] = value
     }
@@ -132,36 +170,57 @@ function resolvePosixPath(fromFilePath: string, relativePath: string): string {
   return `/${merged.join('/')}`
 }
 
-//解析文档中的封面或正文图片地址（支持相对路径资源、public 根路径与外链）
+//解析文档中的封面或正文图片地址（支持相对路径资源、public 根路径与白名单外链）
 export function resolveDocAssetUrl(rawSrc: string, options: DocAssetResolveOptions = {}): string {
   const trimmed = rawSrc.trim()
-  if (!trimmed) return ''
+  if (!trimmed || hasAsciiControlChars(trimmed)) return ''
 
-  //拒绝脚本协议，仅放行安全外链与图片 data/blob URL
-  if (/^(?:javascript|vbscript):/i.test(trimmed)) {
-    return ''
-  }
-
-  if (/^(?:https?:|blob:|data:image\/)/i.test(trimmed)) {
+  //仅放行合法 http/https 外链、位图 Base64 Data URL 与本地预览 blob URL
+  if (
+    isSafeHttpUrl(trimmed) ||
+    isSafeRasterDataImageUrl(trimmed) ||
+    /^blob:/i.test(trimmed)
+  ) {
     return trimmed
   }
 
-  if (trimmed.startsWith('/')) {
+  //仅放行单斜杠开头的站点根路径（拦截 //evil.com 与 /\evil.com）
+  if (isSafeRootRelativePath(trimmed)) {
     const base = normalizeBaseUrl(options.baseUrl)
     return `${base}${trimmed.slice(1)}`
   }
 
-  //基于 Markdown 源文件路径匹配 Vite 打包收集的静态图片
+  //拦截任何未纳入白名单的协议（如 data:text/html、data:image/svg+xml、file://、javascript:）与协议相对路径（含反斜杠绕过）
+  if (
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.startsWith('\\')
+  ) {
+    return ''
+  }
+
+  //基于 Markdown 源文件路径匹配 Vite 打包收集的静态图片（先剥离 ?query / #hash）
   if (options.sourcePath && options.assets) {
-    const resolvedKey = resolvePosixPath(options.sourcePath, trimmed)
+    const pathWithoutQuery = trimmed.split(/[?#]/, 1)[0] ?? ''
+    if (!pathWithoutQuery) return ''
+
+    const resolvedKey = resolvePosixPath(options.sourcePath, pathWithoutQuery)
     const directMatch = options.assets[resolvedKey]
     if (directMatch) return directMatch
 
-    const decodedKey = decodeURIComponent(resolvedKey)
-    const decodedMatch = options.assets[decodedKey]
-    if (decodedMatch) return decodedMatch
+    try {
+      const decodedKey = decodeURIComponent(resolvedKey)
+      if (decodedKey !== resolvedKey) {
+        const decodedMatch = options.assets[decodedKey]
+        if (decodedMatch) return decodedMatch
+      }
+    } catch {
+      //非法百分号编码（如 ./bad%zz.png）跳过解码匹配，避免整页渲染抛出 URIError
+    }
   }
 
+  //已拦截控制字符、一切未在白名单的协议（含 data:image/svg+xml）与 //、/\，仅剩纯相对路径安全回退
   return trimmed
 }
 
@@ -177,7 +236,7 @@ function deriveCategoryFromPath(sourcePath: string): DocCategoryId | null {
   const segments = sourcePath.replace(/\\/g, '/').split('/').filter(Boolean)
   for (let index = segments.length - 2; index >= 0; index -= 1) {
     const segment = segments[index]
-    if (segment && isCategoryId(segment)) {
+    if (segment && isDocCategoryId(segment)) {
       return segment
     }
   }
@@ -210,7 +269,7 @@ export function parseMarkdownDoc(
   }
 
   const rawCategory = (attributes.categoryId ?? attributes.category ?? '').trim()
-  const categoryId: DocCategoryId = isCategoryId(rawCategory)
+  const categoryId: DocCategoryId = isDocCategoryId(rawCategory)
     ? rawCategory
     : (deriveCategoryFromPath(sourcePath) ?? DEFAULT_CATEGORY_ID)
 
@@ -251,12 +310,12 @@ export function parseMarkdownDoc(
   }
 }
 
-//提取用于字数统计的纯文本（去除图片路径、链接地址与 Markdown 标记）
+//提取用于字数统计的纯文本（去除图片路径、链接地址与 Markdown 标记，兼容含一层圆括号的 URL）
 export function stripMarkdownForWordCount(markdown: string): string {
   return markdown
     .replace(/```[^\n]*\n([\s\S]*?)```/g, ' $1 ')
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' $1 ')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, ' $1 ')
+    .replace(/!\[([^\]]*)\]\((?:[^()]*|\([^()]*\))*\)/g, ' $1 ')
+    .replace(/\[([^\]]+)\]\((?:[^()]*|\([^()]*\))*\)/g, ' $1 ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*\d+\.\s+/gm, '')
@@ -265,8 +324,12 @@ export function stripMarkdownForWordCount(markdown: string): string {
     .trim()
 }
 
-//创建配置了图片解析与外链属性的 MarkdownIt 实例
-function createMarkdownRenderer(options: DocAssetResolveOptions = {}) {
+type MarkdownRenderEnv = Record<PropertyKey, unknown> & {
+  docAssetOptions?: DocAssetResolveOptions
+}
+
+//创建模块级单例 MarkdownIt 实例，按次通过 env.docAssetOptions 传入图片映射配置
+function createSharedMarkdownRenderer() {
   const md = new MarkdownIt({
     html: false,
     linkify: true,
@@ -280,8 +343,12 @@ function createMarkdownRenderer(options: DocAssetResolveOptions = {}) {
   md.renderer.rules.image = (tokens, idx, renderOptions, env, self) => {
     const token = tokens[idx]
     if (token) {
+      const renderEnv = env as MarkdownRenderEnv | undefined
       const rawSrc = String(token.attrGet('src') ?? '')
-      const resolvedSrc = resolveDocAssetUrl(rawSrc, options)
+      const resolvedSrc = resolveDocAssetUrl(rawSrc, renderEnv?.docAssetOptions)
+      if (!resolvedSrc) {
+        return ''
+      }
       token.attrSet('src', resolvedSrc)
       token.attrSet('loading', 'lazy')
       token.attrJoin('class', 'doc-md__img')
@@ -296,17 +363,34 @@ function createMarkdownRenderer(options: DocAssetResolveOptions = {}) {
   md.renderer.rules.link_open = (tokens, idx, renderOptions, env, self) => {
     const token = tokens[idx]
     if (token) {
-      const href = String(token.attrGet('href') ?? '')
-      if (/^https?:\/\//i.test(href)) {
+      const href = String(token.attrGet('href') ?? '').trim()
+      if (isSafeHttpUrl(href)) {
         token.attrSet('target', '_blank')
         token.attrSet('rel', 'noopener noreferrer')
+      } else if (href.startsWith('//') || href.startsWith('/\\') || href.startsWith('\\')) {
+        token.attrSet('href', '')
       }
     }
     return defaultLinkOpenRender(tokens, idx, renderOptions, env, self)
   }
 
+  const defaultTableOpenRender =
+    md.renderer.rules.table_open ??
+    ((tokens, idx, renderOptions, _env, self) => self.renderToken(tokens, idx, renderOptions))
+  const defaultTableCloseRender =
+    md.renderer.rules.table_close ??
+    ((tokens, idx, renderOptions, _env, self) => self.renderToken(tokens, idx, renderOptions))
+
+  md.renderer.rules.table_open = (tokens, idx, renderOptions, env, self) =>
+    `<div class="doc-table-scroll">${defaultTableOpenRender(tokens, idx, renderOptions, env, self)}`
+
+  md.renderer.rules.table_close = (tokens, idx, renderOptions, env, self) =>
+    `${defaultTableCloseRender(tokens, idx, renderOptions, env, self)}</div>`
+
   return md
 }
+
+const sharedMarkdownRenderer = createSharedMarkdownRenderer()
 
 //将标题纯文本转为合法且易读的 HTML 锚点 ID
 function slugifyHeading(text: string): string {
@@ -337,6 +421,53 @@ function extractHeadingText(
   return text.trim() || fallback.trim()
 }
 
+let domPurifyHookInstalled = false
+
+//注册一次性 DOMPurify 属性加固钩子：拦截 SVG data URL、协议相对外链，强制外链 noopener，限定正文 id 仅保留标题锚点
+function ensureDocSanitizeHooks(): void {
+  if (domPurifyHookInstalled) return
+  domPurifyHookInstalled = true
+
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName === 'A') {
+      const href = node.getAttribute('href')?.trim() ?? ''
+      if (href.startsWith('//') || href.startsWith('/\\') || href.startsWith('\\')) {
+        node.removeAttribute('href')
+      }
+      if (node.getAttribute('target') === '_blank') {
+        node.setAttribute('rel', 'noopener noreferrer')
+      }
+    }
+
+    if (node.tagName === 'IMG') {
+      const src = node.getAttribute('src')?.trim() ?? ''
+      if (
+        !src ||
+        (/^data:/i.test(src) && !isSafeRasterDataImageUrl(src)) ||
+        src.startsWith('//') ||
+        src.startsWith('/\\') ||
+        src.startsWith('\\')
+      ) {
+        node.removeAttribute('src')
+      }
+    }
+
+    const id = node.getAttribute('id')
+    if (id && !id.startsWith('doc-heading-')) {
+      node.removeAttribute('id')
+    }
+  })
+}
+
+//统一净化文档 HTML（供本地渲染与二期后端直出 HTML 共用，保证安全口径唯一）
+export function sanitizeDocHtml(html: string): string {
+  if (!html) return ''
+  ensureDocSanitizeHooks()
+  return DOMPurify.sanitize(html, {
+    ADD_ATTR: ['target', 'rel', 'loading', 'id'],
+  })
+}
+
 //将 Markdown 文本渲染为安全 HTML，并同步为标题注入唯一锚点 ID 与提取大纲列表
 export function renderMarkdownWithToc(
   markdown: string,
@@ -346,11 +477,10 @@ export function renderMarkdownWithToc(
     return { html: '', headings: [] }
   }
 
-  const renderer = createMarkdownRenderer(options)
-  const env: Record<string, unknown> = {}
-  const tokens = renderer.parse(markdown, env)
+  const env: MarkdownRenderEnv = { docAssetOptions: options }
+  const tokens = sharedMarkdownRenderer.parse(markdown, env)
   const headings: MarkdownHeading[] = []
-  const usedIds = new Map<string, number>()
+  const usedIds = new Set<string>()
 
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]
@@ -363,19 +493,26 @@ export function renderMarkdownWithToc(
     const text = extractHeadingText(inlineToken?.children, inlineToken?.content ?? '')
     if (!text) continue
 
-    const baseId = slugifyHeading(text) || `section-${headings.length + 1}`
-    const seenCount = usedIds.get(baseId) ?? 0
-    usedIds.set(baseId, seenCount + 1)
-    const id = seenCount === 0 ? baseId : `${baseId}-${seenCount + 1}`
+    const slug = slugifyHeading(text)
+    const baseId = `doc-heading-${slug || `section-${headings.length + 1}`}`
+    let id = baseId
+    let suffix = 2
+    while (usedIds.has(id)) {
+      id = `${baseId}-${suffix}`
+      suffix += 1
+    }
+    usedIds.add(id)
 
     token.attrSet('id', id)
     headings.push({ id, text, level })
   }
 
-  const rawHtml = renderer.renderer.render(tokens, renderer.options, env)
-  const html = DOMPurify.sanitize(rawHtml, {
-    ADD_ATTR: ['target', 'rel', 'loading', 'id'],
-  })
+  const rawHtml = sharedMarkdownRenderer.renderer.render(
+    tokens,
+    sharedMarkdownRenderer.options,
+    env,
+  )
+  const html = sanitizeDocHtml(rawHtml)
 
   return { html, headings }
 }

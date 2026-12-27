@@ -4,6 +4,8 @@
 import type { UiCardVariant } from 'photstatt-ui'
 
 import type { PersonalPlan } from '@/types/TodoConstant'
+import { isPendingPlan } from './plan'
+import { isPlanOverdue } from './plan-insights'
 
 //定义临近截止预警时间窗口（24 小时）
 export const DEADLINE_SOON_WINDOW_MS = 24 * 60 * 60_000
@@ -17,18 +19,13 @@ export interface PlanUrgencyCounts {
   deadlineSoonCount: number
 }
 
-//判断计划是否处于仍需推进的活跃状态
-function isActivePlan(plan: Pick<PersonalPlan, 'status'>): boolean {
-  return plan.status === 'not_started' || plan.status === 'in_progress'
-}
-
 //计算单条计划在指定时刻的紧急度
 export function getPlanUrgency(
   plan: Pick<PersonalPlan, 'endAt' | 'status'>,
   now: number = Date.now(),
 ): PlanUrgency {
-  if (!isActivePlan(plan)) return 'normal'
-  if (plan.endAt < now) return 'overdue'
+  if (!isPendingPlan(plan)) return 'normal'
+  if (isPlanOverdue(plan, now)) return 'overdue'
   if (plan.endAt - now <= DEADLINE_SOON_WINDOW_MS) return 'deadline_soon'
   return 'normal'
 }

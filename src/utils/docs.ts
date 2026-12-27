@@ -1,8 +1,10 @@
 //帮助文档字数统计、排序、筛选与相邻篇工具
 //二期接后端文档数据时可复用纯计算逻辑。
 
-import { DOC_CATEGORY_IDS, type DocArticle, type DocCategoryId } from '@/types/Docs'
+import { isDocCategoryId, type DocArticle, type DocCategoryId } from '@/types/Docs'
 import { stripMarkdownForWordCount } from './markdown'
+
+export { isDocCategoryId }
 
 //定义文档相邻篇导航结构
 export interface AdjacentDocArticles {
@@ -14,20 +16,26 @@ export interface AdjacentDocArticles {
 const WORD_TOKEN_PATTERN = /[\u4e00-\u9fff]|[A-Za-z0-9]+(?:[-_./][A-Za-z0-9]+)*/g
 //中文逐字计数、英文与版本号按词计数，避免按 length 把英文单词拆碎
 
-//校验任意值是否为合法文档分类标识
-export function isDocCategoryId(value: unknown): value is DocCategoryId {
-  return typeof value === 'string' && (DOC_CATEGORY_IDS as readonly string[]).includes(value)
-}
-
 //统计单段文本的字词数量
 export function countTextWords(text: string): number {
   const matches = text.match(WORD_TOKEN_PATTERN)
   return matches ? matches.length : 0
 }
 
-//自动统计整篇 Markdown 文档正文字数
+const articleWordCountCache = new WeakMap<
+  Pick<DocArticle, 'content'>,
+  { content: string; count: number }
+>()
+
+//自动统计整篇 Markdown 文档正文字数（按文章对象与正文内容做 WeakMap 缓存，避免列表重渲染重复正则扫描）
 export function countArticleWords(article: Pick<DocArticle, 'content'>): number {
-  return countTextWords(stripMarkdownForWordCount(article.content))
+  const cached = articleWordCountCache.get(article)
+  if (cached && cached.content === article.content) {
+    return cached.count
+  }
+  const count = countTextWords(stripMarkdownForWordCount(article.content))
+  articleWordCountCache.set(article, { content: article.content, count })
+  return count
 }
 //字数直接从 Markdown 正文实时派生，避免手动维护字数字段出现偏差
 
@@ -45,22 +53,24 @@ export function sortDocArticles(articles: readonly DocArticle[]): DocArticle[] {
 }
 //先拷贝再排序，避免直接修改响应式数组触发副作用
 
-//按指定分类筛选文档并保持统一排序
+//按指定分类筛选文档并保持统一排序（可选跳过已排序输入的重复排序）
 export function filterDocArticlesByCategory(
   articles: readonly DocArticle[],
   categoryId: DocCategoryId | null,
+  options: { alreadySorted?: boolean } = {},
 ): DocArticle[] {
-  const sorted = sortDocArticles(articles)
+  const sorted = options.alreadySorted ? [...articles] : sortDocArticles(articles)
   if (!categoryId) return sorted
   return sorted.filter((article) => article.categoryId === categoryId)
 }
 
-//获取当前文章的相邻篇导航
+//获取当前文章的相邻篇导航（可选跳过已排序输入的重复排序）
 export function getAdjacentDocArticles(
   articles: readonly DocArticle[],
   slug: string,
+  options: { alreadySorted?: boolean } = {},
 ): AdjacentDocArticles {
-  const sorted = sortDocArticles(articles)
+  const sorted = options.alreadySorted ? articles : sortDocArticles(articles)
   const index = sorted.findIndex((article) => article.slug === slug)
   if (index < 0) {
     return { prev: null, next: null }

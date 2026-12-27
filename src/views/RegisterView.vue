@@ -2,44 +2,49 @@
 //本地账号注册页：表单校验通过后触发人机验证，验证通过自动消费一次性 ticket 完成注册并登录
 //二期接后端时删掉本地演示说明文案并接入后端注册/验证接口
 
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   UiAlert,
   UiButton,
-  UiCard,
   UiForm,
   UiFormItem,
   UiInput,
-  UiPage,
   UiText,
-  UiTitle,
   useMessage,
   type FormInst,
   type FormRules,
 } from 'photstatt-ui'
 
-import ChallengeSheet from '@/components/captcha/ChallengeSheet.vue'
-import ImageChallenge, { type ImageChallengeStatus } from '@/components/captcha/ImageChallenge.vue'
+import CaptchaDialog from '@/components/captcha/CaptchaDialog.vue'
+import AuthCardLayout from '@/components/common/AuthCardLayout.vue'
 import { useCaptchaChallenge } from '@/composables/use-captcha-challenge'
-import { resolveSafeRedirect } from '@/router/redirect'
+import { resolveSafeRedirect, withRedirectQuery } from '@/router/redirect'
 import { AuthError, useAuthStore } from '@/stores/auth'
-import { isPasswordLengthValid } from '@/utils/password'
+import {
+  createDisplayNameRules,
+  createEmailRules,
+  createPasswordRules,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_EMAIL_LENGTH,
+  normalizeEmail,
+} from '@/utils/account-rules'
 
-//注册字段长度上限与邮箱格式常量
-const MAX_DISPLAY_NAME_LENGTH = 50
-const MAX_EMAIL_LENGTH = 254
-const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-//初始化路由、认证 Store、消息、人机验证与表单状态
+//初始化路由、认证 Store、消息与表单状态
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const message = useMessage()
-const captcha = useCaptchaChallenge({ purpose: 'register' })
 
 const formRef = ref<FormInst | null>(null)
 const submitError = ref('')
+const submitting = ref(false)
+const isBusy = computed(() => submitting.value || auth.loading)
+let isUnmounted = false
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+})
 
 const form = reactive({
   displayName: '',
@@ -48,77 +53,20 @@ const form = reactive({
   confirmPassword: '',
 })
 
-const normalizedEmail = computed(() => form.email.trim().toLowerCase())
-
-//邮箱变化时作废未使用的注册 ticket
-watch(normalizedEmail, (next, prev) => {
-  if (prev !== undefined && next !== prev) {
-    captcha.invalidateTicket()
-  }
-})
-
-//派生九宫格展示状态
-const challengeStatus = computed<ImageChallengeStatus>(() => {
-  if (captcha.isRateLimited.value) return 'rate-limited'
-  if (captcha.loading.value) return 'loading'
-  if (captcha.verifying.value) return 'verifying'
-  if (captcha.loadError.value) return 'error'
-  return 'ready'
+const normalizedEmail = computed(() => normalizeEmail(form.email))
+const captcha = useCaptchaChallenge({
+  purpose: 'register',
+  email: () => normalizedEmail.value,
 })
 
 //透传 redirect 参数到登录页链接
-const loginLink = computed(() => {
-  const redirect = route.query.redirect
-  return typeof redirect === 'string' && redirect
-    ? { path: '/login', query: { redirect } }
-    : { path: '/login' }
-})
+const loginLink = computed(() => withRedirectQuery('/login', route.query.redirect))
 
 //定义显示名、邮箱与密码字段校验规则
 const rules: FormRules = {
-  displayName: [
-    {
-      required: true,
-      trigger: ['blur', 'input'],
-      validator: (_rule, value) => {
-        const trimmed = typeof value === 'string' ? value.trim() : ''
-        const length = [...trimmed].length
-        if (length < 1) return new Error('请输入显示名')
-        if (length > MAX_DISPLAY_NAME_LENGTH) {
-          return new Error(`显示名不能超过 ${MAX_DISPLAY_NAME_LENGTH} 个字符`)
-        }
-        return true
-      },
-    },
-  ],
-  email: [
-    {
-      required: true,
-      trigger: ['blur', 'input'],
-      validator: (_rule, value) => {
-        const normalized = typeof value === 'string' ? value.trim().toLowerCase() : ''
-        if (!normalized) return new Error('请输入邮箱地址')
-        if (normalized.length > MAX_EMAIL_LENGTH || !BASIC_EMAIL_PATTERN.test(normalized)) {
-          return new Error('请输入合法的邮箱地址')
-        }
-        return true
-      },
-    },
-  ],
-  password: [
-    {
-      required: true,
-      trigger: ['blur', 'input'],
-      validator: (_rule, value) => {
-        const raw = typeof value === 'string' ? value : ''
-        if (!raw) return new Error('请输入密码')
-        if (!isPasswordLengthValid(raw)) {
-          return new Error('密码长度须为 8–72 字节')
-        }
-        return true
-      },
-    },
-  ],
+  displayName: createDisplayNameRules(),
+  email: createEmailRules(),
+  password: createPasswordRules(),
   confirmPassword: [
     {
       required: true,
@@ -147,97 +95,86 @@ watch(
 
 //消费一次性 ticket 并提交注册
 async function submitRegistration(email: string): Promise<void> {
-  const consumed = captcha.consumeTicket(email)
-  if (!consumed) {
-    await captcha.openFor(email)
-    message.warning('验证凭证已失效，请重新完成人机验证')
-    return
-  }
+  if (isBusy.value) return
+  submitting.value = true
 
   try {
-    await auth.register({
-      displayName: form.displayName,
-      email: form.email,
-      password: form.password,
-    })
-    message.success('注册成功')
-    const target = resolveSafeRedirect(route.query.redirect)
-    await router.replace(target)
-  } catch (error: unknown) {
-    submitError.value = error instanceof AuthError ? error.message : '注册失败，请稍后重试'
-  }
-}
-
-//处理九宫格核验：注册表单已合法，通过后自动消费 ticket 完成注册
-async function handleVerifyChallenge(): Promise<void> {
-  const result = await captcha.verify()
-
-  if (result.ok) {
-    await submitRegistration(normalizedEmail.value)
-    return
-  }
-
-  if (result.reason === 'rate-limited') {
-    message.error('连续选错次数过多，已暂时锁定，请稍后再试')
-    return
-  }
-
-  if (result.reason === 'expired') {
-    message.warning('验证题目已过期，已为你换一组新题')
-    return
-  }
-
-  if (result.reason === 'invalid') {
-    if (!captcha.inlineError.value) {
-      message.error('图片选择有误，已换一组新题，请重试')
+    const consumed = captcha.consumeTicket(email)
+    if (!consumed) {
+      await captcha.openFor(email)
+      if (!isUnmounted && captcha.sheetOpen.value) {
+        message.warning('验证凭证已失效，请重新完成人机验证')
+      }
+      return
     }
-    return
-  }
 
-  message.error('验证服务暂不可用，请稍后重试')
+    try {
+      await auth.register({
+        displayName: form.displayName,
+        email: form.email,
+        password: form.password,
+      })
+      if (isUnmounted) return
+      message.success('注册成功')
+      const target = resolveSafeRedirect(route.query.redirect)
+      await router.replace(target)
+    } catch (error: unknown) {
+      if (isUnmounted) return
+      if (error instanceof AuthError && error.code === 'REQUEST_ABORTED') {
+        return
+      }
+      submitError.value = error instanceof AuthError ? error.message : '注册失败，请稍后重试'
+    }
+  } finally {
+    submitting.value = false
+  }
 }
 
-async function handleResetRateLimit(): Promise<void> {
-  await captcha.resetRateLimit()
-  message.info('已重置验证状态，请重新完成验证')
+//人机验证通过后自动消费一次性 ticket 完成注册
+async function handleCaptchaVerified(): Promise<void> {
+  await submitRegistration(normalizedEmail.value)
 }
 
 //校验表单并在弹出验证通过后完成注册与自动登录
 async function handleSubmit(): Promise<void> {
-  if (auth.loading || captcha.sheetOpen.value) return
+  if (isBusy.value || captcha.sheetOpen.value) return
+  submitting.value = true
   submitError.value = ''
 
+  let email = ''
+  let shouldSubmitNow = false
   try {
-    await formRef.value?.validate()
-  } catch {
-    return
+    try {
+      await formRef.value?.validate()
+    } catch {
+      return
+    }
+
+    email = normalizedEmail.value
+    if (!captcha.hasValidTicket(email)) {
+      await captcha.openFor(email)
+      return
+    }
+
+    shouldSubmitNow = true
+  } finally {
+    submitting.value = false
   }
 
-  const email = normalizedEmail.value
-  if (!captcha.hasValidTicket(email)) {
-    await captcha.openFor(email)
-    return
+  if (shouldSubmitNow) {
+    await submitRegistration(email)
   }
-
-  await submitRegistration(email)
 }
 //AuthStore.register 内部已将用户输入规范化并写入会话，此处成功后直接跳转
 </script>
 
 <template>
-  <UiPage class="auth-page">
-    <div class="auth-shell">
-      <UiCard class="auth-card" size="large">
-        <header class="auth-header">
-          <UiText level="meta" tag="p" class="auth-eyebrow">PHOTSTATT / PHASE 1</UiText>
-          <UiTitle level="page" tag="h1" class="auth-title">创建本地账号</UiTitle>
-          <UiText level="support" tag="p" class="auth-subtitle">
-            注册后会自动登录，并为该邮箱开辟独立的个人 Todo 空间。
-          </UiText>
-        </header>
-
+  <AuthCardLayout
+    title="创建本地账号"
+    description="注册后会自动登录，并为该邮箱开辟独立的个人 Todo 空间。"
+  >
         <UiAlert
-          class="auth-notice"
+          class="mt-5"
           type="warning"
           title="本地演示存储说明"
           description="这是本地演示账号，数据仅保存在当前浏览器，不会发起网络请求；清除站点数据会导致账号与计划丢失。"
@@ -245,7 +182,7 @@ async function handleSubmit(): Promise<void> {
 
         <UiAlert
           v-if="submitError"
-          class="auth-error"
+          class="mt-4"
           type="error"
           title="注册未通过"
           :description="submitError"
@@ -256,7 +193,7 @@ async function handleSubmit(): Promise<void> {
           :model="form"
           :rules="rules"
           label-placement="top"
-          :disabled="auth.loading"
+          :disabled="isBusy"
           @submit.prevent="handleSubmit"
         >
           <UiFormItem label="显示名" path="displayName" required>
@@ -304,136 +241,30 @@ async function handleSubmit(): Promise<void> {
             />
           </UiFormItem>
 
-          <div class="auth-actions">
-            <UiButton type="primary" attr-type="submit" block :loading="auth.loading">
+          <div class="mt-4 flex flex-col gap-3">
+            <UiButton type="primary" attr-type="submit" block :loading="isBusy">
               注册并登录
             </UiButton>
           </div>
         </UiForm>
 
-        <footer class="auth-footer">
+        <template #footer>
           <UiText level="support" tag="span">已有本地账号？</UiText>
-          <RouterLink class="auth-link ui-type-support" :to="loginLink"> 返回登录 </RouterLink>
-        </footer>
-      </UiCard>
-    </div>
+          <RouterLink
+            class="ui-type-support text-accent! no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            :to="loginLink"
+          >
+            返回登录
+          </RouterLink>
+        </template>
 
-    <ChallengeSheet
-      :show="captcha.sheetOpen.value"
-      eyebrow="REGISTER VERIFICATION"
-      title="请完成人机验证"
-      :busy="captcha.verifying.value"
-      @cancel="captcha.closeSheet"
-    >
-      <ImageChallenge
-        :prompt="captcha.challenge.value?.prompt ?? ''"
-        :tiles="captcha.challenge.value?.tiles ?? []"
-        :model-value="captcha.selectedTileIds.value"
-        :status="challengeStatus"
-        :error-message="captcha.loadError.value || captcha.inlineError.value"
-        :lock-remaining-seconds="captcha.lockRemainingSeconds.value"
-        :show-reset="true"
-        :show-debug-auto-select="captcha.showDebugAutoSelect.value"
-        submit-label="验证并注册"
-        @update:model-value="captcha.replaceSelection"
-        @submit="handleVerifyChallenge"
-        @refresh="captcha.refresh"
-        @reset="handleResetRateLimit"
-        @debug-auto-select="captcha.autoSelectDebugAnswer"
-      />
-    </ChallengeSheet>
-  </UiPage>
+        <template #overlay>
+          <CaptchaDialog
+            :captcha="captcha"
+            eyebrow="REGISTER VERIFICATION"
+            submit-label="验证并注册"
+            @verified="handleCaptchaVerified"
+          />
+        </template>
+  </AuthCardLayout>
 </template>
-
-<style scoped>
-.auth-page {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
-.auth-shell {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  padding: var(--ui-space-6) var(--ui-space-4);
-}
-
-.auth-card {
-  width: min(28rem, 100%);
-}
-
-.auth-header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-}
-
-.auth-eyebrow {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.auth-title {
-  margin: 0;
-}
-
-.auth-subtitle {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.auth-notice {
-  margin-top: var(--ui-space-5);
-}
-
-.auth-error {
-  margin-top: var(--ui-space-4);
-}
-
-.auth-card :deep(.ui-form) {
-  margin-top: var(--ui-space-5);
-}
-
-.auth-actions {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-3);
-  margin-top: var(--ui-space-4);
-}
-
-.auth-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--ui-space-2);
-  margin-top: var(--ui-space-5);
-  padding-top: var(--ui-space-4);
-  border-top: var(--ui-border-width) solid var(--ui-color-line);
-}
-
-.auth-link {
-  color: var(--ui-color-accent);
-  text-decoration: none;
-}
-
-.auth-link:hover {
-  text-decoration: underline;
-}
-
-.auth-link:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-@media (max-width: 640px) {
-  .auth-shell {
-    min-height: auto;
-    padding-top: var(--ui-space-4);
-  }
-}
-</style>

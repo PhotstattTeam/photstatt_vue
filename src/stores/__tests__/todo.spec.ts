@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PLANS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-repository'
 import { PlanRepositoryError, type PlanRepository } from '@/repositories/plan-repository'
 import type { PersonalPlan, PersonalPlanInput } from '@/types/TodoConstant'
+import { writeSession } from '@/utils/session'
 import { useAuthStore } from '../auth'
 import { createTodoStore, useTodoStore } from '../todo'
 
@@ -225,16 +226,33 @@ describe('TodoStore', () => {
     expect(brokenTodo.plans).toEqual([])
   })
 
-  it('deduplicates concurrent loads, clears loading on interleaved writes, and ignores stale writes after logout', async () => {
+  it('deduplicates concurrent loads, silently reloads when a write interrupts an in-flight load, and ignores stale writes after logout', async () => {
     const auth = useAuthStore()
     await auth.login('demo@photstatt.local', 'demo12345')
 
-    let resolveList!: (plans: PersonalPlan[]) => void
+    const existingPlan: PersonalPlan = {
+      id: 'existing-plan-1',
+      title: '服务端已有历史计划',
+      note: '',
+      startAt: ts(8, 0),
+      endAt: ts(9, 0),
+      status: 'not_started',
+      tags: [],
+      images: [],
+      source: 'personal',
+      createdAt: 500,
+      updatedAt: 500,
+    }
+
+    const listResolvers: Array<{
+      resolve: (plans: PersonalPlan[]) => void
+      reject: (error: unknown) => void
+    }> = []
     let resolveSlowCreate!: (plan: PersonalPlan) => void
     const listSpy = vi.fn<() => Promise<PersonalPlan[]>>(
       () =>
-        new Promise<PersonalPlan[]>((resolve) => {
-          resolveList = resolve
+        new Promise<PersonalPlan[]>((resolve, reject) => {
+          listResolvers.push({ resolve, reject })
         }),
     )
 
@@ -281,7 +299,7 @@ describe('TodoStore', () => {
     expect(asyncTodo.loading).toBe(true)
     expect(listSpy).toHaveBeenCalledTimes(1)
 
-    //加载尚未结束时穿插写操作，不应导致 loading 永久卡死
+    //首次加载尚未返回时穿插新建计划：立刻解除 loading、显示新计划，并在后台静默补发一次 list
     const created = await asyncTodo.create({
       title: '穿插新建计划',
       note: '',
@@ -291,28 +309,22 @@ describe('TodoStore', () => {
     })
     expect(asyncTodo.loading).toBe(false)
     expect(asyncTodo.plans.map((p) => p.id)).toEqual([created.id])
+    expect(listSpy).toHaveBeenCalledTimes(2)
 
-    //旧 load 返回后应被丢弃，不覆盖新数据且保持 loading 为 false
-    resolveList([
-      {
-        id: 'stale-plan',
-        title: '过期拉取数据',
-        note: '',
-        startAt: ts(8, 0),
-        endAt: ts(9, 0),
-        status: 'not_started',
-        tags: [],
-        images: [],
-        source: 'personal',
-        createdAt: 500,
-        updatedAt: 500,
-      },
-    ])
+    //第一次过期的 load 返回后应被忽略，不能把刚新建的计划冲掉
+    listResolvers[0]!.resolve([existingPlan])
     await Promise.all([firstLoad, secondLoad])
     expect(asyncTodo.loading).toBe(false)
     expect(asyncTodo.plans.map((p) => p.id)).toEqual([created.id])
 
-    //慢速写操作期间登出，写操作完成后不应污染已清空的列表
+    //后台静默补拉返回最新全量列表后，历史计划与新建计划一并按 startAt 升序恢复
+    listResolvers[1]!.resolve([existingPlan, created])
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(asyncTodo.loading).toBe(false)
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([existingPlan.id, created.id])
+
+    //慢速写操作期间登出，写操作完成后不应污染已清空的列表，也不应再触发补拉
     const slowCreatePromise = asyncTodo.create({
       title: '登出前慢写入',
       note: '',
@@ -326,5 +338,298 @@ describe('TodoStore', () => {
     resolveSlowCreate({} as PersonalPlan)
     await slowCreatePromise
     expect(asyncTodo.plans).toEqual([])
+    expect(listSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('silently reloads when update/remove interrupts a load, handles silent reload failure, and deduplicates create after list', async () => {
+    const auth = useAuthStore()
+    await auth.login('demo@photstatt.local', 'demo12345')
+
+    const existingPlan: PersonalPlan = {
+      id: 'plan-old',
+      title: '原有计划',
+      note: '',
+      startAt: ts(8, 0),
+      endAt: ts(9, 0),
+      status: 'not_started',
+      tags: [],
+      images: [],
+      source: 'personal',
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    const remotePlan: PersonalPlan = {
+      id: 'plan-remote',
+      title: '其他终端新增计划',
+      note: '',
+      startAt: ts(10, 0),
+      endAt: ts(11, 0),
+      status: 'not_started',
+      tags: [],
+      images: [],
+      source: 'personal',
+      createdAt: 200,
+      updatedAt: 200,
+    }
+
+    const listResolvers: Array<{
+      resolve: (plans: PersonalPlan[]) => void
+      reject: (error: unknown) => void
+    }> = []
+    let resolveDelayedCreate!: (plan: PersonalPlan) => void
+
+    const listSpy = vi.fn<() => Promise<PersonalPlan[]>>(
+      () =>
+        new Promise<PersonalPlan[]>((resolve, reject) => {
+          listResolvers.push({ resolve, reject })
+        }),
+    )
+
+    const fakeRepo: PlanRepository = {
+      list: listSpy,
+      get: async () => null,
+      create: (input: PersonalPlanInput) =>
+        new Promise<PersonalPlan>((resolve) => {
+          resolveDelayedCreate = () =>
+            resolve({
+              id: 'plan-dup',
+              title: input.title,
+              note: input.note,
+              startAt: input.startAt,
+              endAt: input.endAt,
+              status: input.status,
+              tags: [],
+              images: [],
+              source: 'personal',
+              createdAt: 300,
+              updatedAt: 300,
+            })
+        }),
+      update: async (id, patch) => ({
+        ...existingPlan,
+        title: patch.title ?? existingPlan.title,
+        note: patch.note ?? existingPlan.note,
+        startAt: patch.startAt ?? existingPlan.startAt,
+        endAt: patch.endAt ?? existingPlan.endAt,
+        status: patch.status ?? existingPlan.status,
+        id,
+        updatedAt: 400,
+      }),
+      remove: async () => {},
+    }
+
+    const useAsyncTodo = createTodoStore('todo-async-mutation-edge', {
+      createRepository: () => fakeRepo,
+    })
+    const asyncTodo = useAsyncTodo()
+
+    //1) 在途 load 被 update 打断：静默补拉失败时保留本地修改且不报错
+    const firstLoad = asyncTodo.load()
+    await asyncTodo.update(existingPlan.id, { status: 'completed' })
+    expect(listSpy).toHaveBeenCalledTimes(2)
+    expect(asyncTodo.loading).toBe(false)
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([existingPlan.id])
+
+    listResolvers[0]!.resolve([existingPlan, remotePlan])
+    await firstLoad
+    listResolvers[1]!.reject(new Error('network error'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(asyncTodo.plans).toHaveLength(1)
+    expect(asyncTodo.plans[0]?.status).toBe('completed')
+
+    //2) 在途 load 被 remove 打断：静默补拉成功后恢复服务端剩余计划
+    const thirdLoad = asyncTodo.load()
+    await asyncTodo.remove(existingPlan.id)
+    expect(listSpy).toHaveBeenCalledTimes(4)
+    expect(asyncTodo.plans).toEqual([])
+
+    listResolvers[2]!.resolve([existingPlan, remotePlan])
+    await thirdLoad
+    listResolvers[3]!.resolve([remotePlan])
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([remotePlan.id])
+
+    //3) load 先于 create 返回且已包含同 id 新计划时，create 返回后按 id 去重不重复展示
+    const fifthLoad = asyncTodo.load()
+    const createPromise = asyncTodo.create({
+      title: '并发去重测试',
+      note: '',
+      startAt: ts(12, 0),
+      endAt: ts(13, 0),
+      status: 'not_started',
+    })
+    const duplicatedFromServer: PersonalPlan = {
+      id: 'plan-dup',
+      title: '并发去重测试',
+      note: '',
+      startAt: ts(12, 0),
+      endAt: ts(13, 0),
+      status: 'not_started',
+      tags: [],
+      images: [],
+      source: 'personal',
+      createdAt: 300,
+      updatedAt: 300,
+    }
+    listResolvers[4]!.resolve([remotePlan, duplicatedFromServer])
+    await fifthLoad
+
+    resolveDelayedCreate(duplicatedFromServer)
+    await createPromise
+    expect(asyncTodo.plans.map((p) => p.id)).toEqual([remotePlan.id, 'plan-dup'])
+  })
+
+  it('prevents stale update from resurrecting a deleted plan, returns [] on discarded load, and clears loadError on switch', async () => {
+    const auth = useAuthStore()
+    await auth.login('demo@photstatt.local', 'demo12345')
+
+    const initialPlan: PersonalPlan = {
+      id: 'plan-race-1',
+      title: '竞态计划',
+      note: '',
+      startAt: ts(9, 0),
+      endAt: ts(10, 0),
+      status: 'not_started',
+      tags: [],
+      images: [],
+      source: 'personal',
+      createdAt: 100,
+      updatedAt: 100,
+    }
+
+    let resolveSlowUpdate!: (plan: PersonalPlan) => void
+    let failNextList = false
+    let resolveSlowList!: (plans: PersonalPlan[]) => void
+
+    const useRaceTodo = createTodoStore('todo-race-mutation-test', {
+      createRepository: () => ({
+        list: () => {
+          if (failNextList) {
+            failNextList = false
+            return Promise.reject(new Error('计划列表接口异常'))
+          }
+          return new Promise<PersonalPlan[]>((resolve) => {
+            resolveSlowList = resolve
+          })
+        },
+        get: async () => null,
+        create: async () => initialPlan,
+        update: () =>
+          new Promise<PersonalPlan>((resolve) => {
+            resolveSlowUpdate = resolve
+          }),
+        remove: async () => {},
+      }),
+    })
+
+    const todo = useRaceTodo()
+    const firstLoad = todo.load()
+    resolveSlowList([initialPlan])
+    await firstLoad
+    expect(todo.plans).toHaveLength(1)
+
+    //先发慢 update，再发快 remove；随后慢 update 返回，不得把已删除计划重新写回列表
+    const slowUpdate = todo.update('plan-race-1', { status: 'completed' })
+    await todo.remove('plan-race-1')
+    expect(todo.plans).toEqual([])
+
+    resolveSlowUpdate({ ...initialPlan, status: 'completed' })
+    await slowUpdate
+    expect(todo.plans).toEqual([])
+
+    //load 失败写入 loadError，登出后立刻清空 loadError
+    failNextList = true
+    await expect(todo.load()).rejects.toThrow('计划列表接口异常')
+    expect(todo.loadError).toBe('计划列表接口异常')
+
+    //丢弃的过期 load 返回空数组而非新账号列表
+    const staleLoad = todo.load()
+    auth.logout()
+    expect(todo.loadError).toBe('')
+    resolveSlowList([initialPlan])
+    expect(await staleLoad).toEqual([])
+  })
+
+  it('manages personal plan groups, unassigns plans on group removal, and clears groups on logout', async () => {
+    writeSession({ email: 'group-user@example.com', displayName: 'Group User' })
+    const auth = useAuthStore()
+    const useGroupedTodo = createTodoStore('todo-with-groups')
+    const todo = useGroupedTodo()
+
+    const g1 = await todo.createGroup('日常计划')
+    const g2 = await todo.createGroup('学习安排')
+
+    const startAt = new Date(2026, 6, 15, 9, 0).getTime()
+    const endAt = new Date(2026, 6, 15, 10, 0).getTime()
+    const p1 = await todo.create({
+      title: '晨会',
+      note: '',
+      startAt,
+      endAt,
+      status: 'not_started',
+      groupId: g1.id,
+    })
+    const p2 = await todo.create({
+      title: '读论文',
+      note: '',
+      startAt: startAt + 3_600_000,
+      endAt: endAt + 3_600_000,
+      status: 'not_started',
+      groupId: g2.id,
+    })
+
+    await todo.moveGroup(g2.id, 'up')
+    expect(todo.groups.map((g) => g.id)).toEqual([g2.id, g1.id])
+
+    await todo.renameGroup(g1.id, '工作日日常')
+    expect(todo.groupMap.get(g1.id)?.name).toBe('工作日日常')
+
+    await todo.removeGroup(g1.id)
+    expect(todo.groups.map((g) => g.id)).toEqual([g2.id])
+    expect(todo.plans.find((p) => p.id === p1.id)?.groupId).toBeNull()
+    expect(todo.plans.find((p) => p.id === p2.id)?.groupId).toBe(g2.id)
+
+    auth.logout()
+    expect(todo.groups).toEqual([])
+  })
+
+  it('upgrades an in-flight silent group load when a non-silent load joins and surfaces errors', async () => {
+    const auth = useAuthStore()
+    await auth.login('demo@photstatt.local', 'demo12345')
+
+    let rejectList!: (error: unknown) => void
+    const useSilentUpgradeTodo = createTodoStore('todo-silent-upgrade', {
+      createGroupRepository: () => ({
+        list: () =>
+          new Promise((_, reject) => {
+            rejectList = reject
+          }),
+        create: async () => {
+          throw new Error('unused')
+        },
+        update: async () => {
+          throw new Error('unused')
+        },
+        reorder: async () => {
+          throw new Error('unused')
+        },
+        remove: async () => {},
+      }),
+    })
+
+    const todo = useSilentUpgradeTodo()
+    const silentPromise = todo.loadGroups({ silent: true })
+    expect(todo.groupsLoading).toBe(false)
+
+    //显式非 silent 拉取复用在途 silent 请求，必须立即点亮 loading 且失败时记录错误
+    const explicitPromise = todo.loadGroups()
+    expect(todo.groupsLoading).toBe(true)
+
+    rejectList(new Error('计划组加载超时'))
+    await expect(Promise.allSettled([silentPromise, explicitPromise])).resolves.toHaveLength(2)
+    expect(todo.groupsLoading).toBe(false)
+    expect(todo.groupsLoadError).toBe('计划组加载超时')
   })
 })

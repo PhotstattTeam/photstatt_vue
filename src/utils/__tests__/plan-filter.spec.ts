@@ -1,15 +1,25 @@
 //个人计划词条、日期与标签筛选测试
 //二期新增筛选项时同步补齐用例。
 
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 
-import type { PersonalPlan, PlanStatus } from '@/types/TodoConstant'
 import {
+  UNGROUPED_PLAN_GROUP_ID,
+  type AssignedProjectPlan,
+  type PersonalPlan,
+  type PlanGroup,
+  type PlanStatus,
+} from '@/types/TodoConstant'
+import {
+  buildWorkspaceGroupBuckets,
   filterPlans,
   hasActivePlanFilter,
   isPlanActiveOnDate,
   matchesPlanKeyword,
   matchesPlanTag,
+  readGroupViewPreferences,
+  resolveVirtualProjectGroupId,
+  writeGroupViewPreferences,
 } from '../plan-filter'
 
 //构造本地时区时间戳辅助函数
@@ -163,5 +173,113 @@ describe('plan-filter', () => {
 
     const combined = filterPlans(taggedPlans, { keyword: '架构', tag: '重要不紧急' })
     expect(combined.map((p) => p.id)).toEqual(['tagged-2'])
+  })
+})
+
+//验证虚拟项目计划组聚合、本地偏好读写与来源/分组/状态筛选
+describe('workspace group buckets & extended filters', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  function makeProjectPlan(overrides: Partial<AssignedProjectPlan> = {}): AssignedProjectPlan {
+    return {
+      id: 'proj-p-1',
+      title: '接口联调',
+      note: '对齐接口字段',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 13, 0),
+      status: 'in_progress',
+      tags: [],
+      images: [],
+      source: 'project',
+      projectId: 'proj-alpha',
+      projectName: 'ConsiliumOus',
+      subProjectId: 'sub-fe',
+      subProjectName: '前端 1',
+      projectArchived: false,
+      progress: 40,
+      progressManualOverride: false,
+      tasks: [],
+      createdAt: 2000,
+      updatedAt: 2000,
+      ...overrides,
+    }
+  }
+
+  it('aggregates virtual project groups, hides archived projects, and respects virtual order preference', () => {
+    const groups: PlanGroup[] = [
+      { id: 'g-daily', name: '日常计划', order: 0, createdAt: 100, updatedAt: 100 },
+    ]
+    const pDaily = makePlan({ id: 'p-daily', title: '晨会', groupId: 'g-daily' })
+    const pUngrouped = makePlan({ id: 'p-ungrouped', title: '杂项', groupId: null })
+    const projA = makeProjectPlan({
+      id: 'proj-a',
+      projectId: 'p-a',
+      projectName: 'Alpha',
+      subProjectId: 'fe',
+      subProjectName: '前端',
+    })
+    const projB = makeProjectPlan({
+      id: 'proj-b',
+      projectId: 'p-b',
+      projectName: 'Beta',
+      subProjectId: 'be',
+      subProjectName: '后端',
+    })
+    const projArchived = makeProjectPlan({
+      id: 'proj-old',
+      projectId: 'p-old',
+      projectName: '已归档项目',
+      projectArchived: true,
+    })
+
+    const bucketBId = resolveVirtualProjectGroupId(projB)
+    const buckets = buildWorkspaceGroupBuckets(
+      [pDaily, pUngrouped, projA, projB, projArchived],
+      groups,
+      { virtualGroupOrder: [bucketBId] },
+    )
+
+    expect(buckets.map((b) => [b.kind, b.label, b.readOnly, b.plans.length])).toEqual([
+      ['personal', '日常计划', false, 1],
+      ['ungrouped', '未分组', false, 1],
+      ['project', 'Beta / 后端', true, 1],
+      ['project', 'Alpha / 前端', true, 1],
+    ])
+  })
+
+  it('persists group view preferences per email and filters by source, groupId, and status', () => {
+    writeGroupViewPreferences('Alice@Example.com', {
+      collapsedIds: ['g-1', 'g-1', '  '],
+      virtualGroupOrder: ['__project__:p1:s1'],
+    })
+    expect(readGroupViewPreferences('alice@example.com')).toEqual({
+      collapsedIds: ['g-1'],
+      virtualGroupOrder: ['__project__:p1:s1'],
+    })
+    expect(readGroupViewPreferences('bob@example.com')).toEqual({
+      collapsedIds: [],
+      virtualGroupOrder: [],
+    })
+
+    const p1 = makePlan({ id: 'p1', title: '日常', groupId: 'g-1', status: 'not_started' })
+    const p2 = makePlan({ id: 'p2', title: '已完成', groupId: null, status: 'completed' })
+    const proj = makeProjectPlan({ id: 'p3', status: 'in_progress' })
+    const archivedProj = makeProjectPlan({ id: 'p4', projectArchived: true })
+    const all = [p1, p2, proj, archivedProj]
+    const validGroups = new Set(['g-1'])
+
+    expect(hasActivePlanFilter({ source: 'project' })).toBe(true)
+    expect(hasActivePlanFilter({ source: 'all', status: 'all' })).toBe(false)
+    expect(filterPlans(all, { source: 'project' }, validGroups).map((p) => p.id)).toEqual(['p3'])
+    expect(filterPlans(all, { source: 'personal' }, validGroups).map((p) => p.id)).toEqual([
+      'p1',
+      'p2',
+    ])
+    expect(
+      filterPlans(all, { groupId: UNGROUPED_PLAN_GROUP_ID }, validGroups).map((p) => p.id),
+    ).toEqual(['p2'])
+    expect(filterPlans(all, { status: 'completed' }, validGroups).map((p) => p.id)).toEqual(['p2'])
   })
 })

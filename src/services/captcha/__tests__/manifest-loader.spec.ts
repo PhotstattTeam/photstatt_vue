@@ -99,4 +99,22 @@ describe('manifest-loader', () => {
       code: 'MANIFEST_LOAD_FAILED',
     })
   })
+
+  it('rejects unsafe asset protocols, protocol-relative URLs, prototype category keys, and duplicate srcs', () => {
+    expect(resolveCaptchaAssetUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe('')
+    expect(resolveCaptchaAssetUrl('//evil.example.com/a.png', '/')).toBe('')
+    expect(resolveCaptchaAssetUrl('..\\secret.png', '/')).toBe('')
+
+    const raw = createRawManifest()
+    raw.items.push(
+      { key: 'proto-attack', src: 'p1.png', value: 'toString' },
+      { key: 'dup-src', src: 'a1.png', value: 'cat_b' },
+      { key: 'bad-svg', src: 'data:image/svg+xml;base64,PHN2Zz4=', value: 'cat_a' },
+    )
+    const parsed = parseCaptchaManifest(raw, '/')
+    expect(parsed.items).toHaveLength(9)
+    expect(parsed.items.some((item) => item.key === 'proto-attack')).toBe(false)
+    expect(parsed.items.some((item) => item.key === 'dup-src')).toBe(false)
+    expect(parsed.items.some((item) => item.key === 'bad-svg')).toBe(false)
+  })
 })

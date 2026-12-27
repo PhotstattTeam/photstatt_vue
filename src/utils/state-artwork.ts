@@ -1,6 +1,8 @@
 //状态人物插画目录与六种页面状态映射
 //二期补充 410 或独立 403 素材时在此登记。
 
+import { normalizeBaseUrl } from '@/utils/url'
+
 //定义已启用的六种状态插画键名
 export const STATE_ARTWORK_KEYS = [
   'access',
@@ -92,13 +94,6 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
 }
 //全部为透明底 PNG 立绘，统一配合 StateCharacterCard 破框模式展示
-
-//规范化静态资源基础路径
-function normalizeBaseUrl(raw?: string): string {
-  const base = (raw ?? import.meta.env.BASE_URL ?? '/').trim()
-  if (!base) return '/'
-  return base.endsWith('/') ? base : `${base}/`
-}
 
 //拼装状态人物图静态访问地址
 export function resolveStateArtworkUrl(key: StateArtworkKey, baseUrl?: string): string {

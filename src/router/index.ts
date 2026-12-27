@@ -4,6 +4,8 @@
 import {
   createRouter,
   createWebHistory,
+  type RouteLocationNormalizedGeneric,
+  type RouteLocationRaw,
   type RouteRecordRaw,
   type Router,
   type RouterHistory,
@@ -13,6 +15,40 @@ import { useAuthStore } from '@/stores/auth'
 import { isSystemRole, type SystemRole } from '@/types/Account'
 import '@/types/router'
 import { resolveSafeRedirect } from './redirect'
+
+export const HOME_ROUTE_NAME = 'todo-home' as const
+
+export interface RouteAccessSubject {
+  readonly isAuthenticated: boolean
+  hasRole(roles: readonly SystemRole[]): boolean
+}
+
+//统一计算路由访问权限重定向目标；有权限时返回 null
+export function resolveAccessRedirect(
+  to: Pick<RouteLocationNormalizedGeneric, 'fullPath' | 'meta'>,
+  auth: RouteAccessSubject,
+): RouteLocationRaw | null {
+  const isPublic = to.meta.public === true
+
+  if (!isPublic && !auth.isAuthenticated) {
+    return {
+      path: '/login',
+      query: { redirect: resolveSafeRedirect(to.fullPath) },
+    }
+  }
+
+  if (isPublic && auth.isAuthenticated) {
+    return '/'
+  }
+
+  const rawRoles = to.meta.roles
+  const requiredRoles: SystemRole[] = Array.isArray(rawRoles) ? rawRoles.filter(isSystemRole) : []
+  if (requiredRoles.length > 0 && !auth.hasRole(requiredRoles)) {
+    return '/403'
+  }
+
+  return null
+}
 
 //注册一期页面路由、403 页与兜底重定向
 export const routes: RouteRecordRaw[] = [
@@ -40,7 +76,7 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    name: 'todo-home',
+    name: HOME_ROUTE_NAME,
     component: () => import('@/views/TodoHomeView.vue'),
     meta: {
       public: false,
@@ -144,28 +180,7 @@ export function createAppRouter(
   //前置守卫：依次校验登录态与路由角色要求
   router.beforeEach((to) => {
     const auth = useAuthStore()
-    const isPublic = to.meta.public === true
-
-    if (!isPublic && !auth.isAuthenticated) {
-      return {
-        path: '/login',
-        query: { redirect: resolveSafeRedirect(to.fullPath) },
-      }
-    }
-
-    if (isPublic && auth.isAuthenticated) {
-      return '/'
-    }
-
-    const rawRoles = to.meta.roles
-    const requiredRoles: SystemRole[] = Array.isArray(rawRoles)
-      ? rawRoles.filter(isSystemRole)
-      : []
-    if (requiredRoles.length > 0 && !auth.hasRole(requiredRoles)) {
-      return '/403'
-    }
-
-    return true
+    return resolveAccessRedirect(to, auth) ?? true
   })
   //守卫只读本地 AuthStore 状态，不发起任何网络请求
 

@@ -5,11 +5,13 @@ import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory } from 'vue-router'
 import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { LocalPlanRepository, PLANS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-repository'
 import { createAppRouter } from '@/router'
 import { useAuthStore } from '@/stores/auth'
-import { writeSession } from '@/utils/session'
+import { useTodoStore } from '@/stores/todo'
+import { clearSession, SESSION_STORAGE_KEY, writeSession } from '@/utils/session'
 import { THEME_STORAGE_KEY } from '@/utils/theme'
 import App from '../App.vue'
 
@@ -130,6 +132,56 @@ describe('App shell', () => {
     wrapper.unmount()
   })
 
+  it('removes the Phase 1 subtitle and lets the enlarged PHOTSTATT brand link redirect home', async () => {
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/insights')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router],
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.app-sidebar').text()).not.toContain('PHASE 1 · 个人计划')
+
+    const brandLink = wrapper.find('a.app-brand')
+    expect(brandLink.exists()).toBe(true)
+    expect(brandLink.attributes('href')).toBe('/')
+    expect(brandLink.attributes('aria-label')).toBe('PHOTSTATT，返回主页')
+    const brandLogo = brandLink.find('img.app-brand__logo')
+    expect(brandLogo.exists()).toBe(true)
+    expect(brandLogo.attributes('src')).toBeTruthy()
+    expect(brandLink.find('.app-brand__title').text().trim()).toBe('PHOTSTATT')
+
+    await brandLink.trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.path).toBe('/')
+    expect(router.currentRoute.value.name).toBe('todo-home')
+
+    //已在主页带查询参数时点击品牌标识，回到干净主页路径
+    await router.push('/?from=test')
+    await flushPromises()
+    await brandLink.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/')
+
+    //已在纯净主页且存在滚动偏移时点击品牌标识，滚动回到页面顶部
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    Object.defineProperty(window, 'scrollY', { value: 240, configurable: true })
+    await brandLink.trigger('click')
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    scrollToSpy.mockRestore()
+
+    wrapper.unmount()
+  })
+
   it('uses standalone docs layout without double sidebars and skips transition screen inside docs', async () => {
     writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
     const pinia = createPinia()
@@ -184,6 +236,103 @@ describe('App shell', () => {
     expect(wrapper.find('.docs-topbar').text()).toContain('管理员')
     expect(wrapper.text()).toContain('如何正确添加文档')
     expect(wrapper.text()).toContain('仅管理员')
+    wrapper.unmount()
+  })
+
+  it('synchronizes logout, account switch, and same-account plan changes from other tabs via storage events', async () => {
+    const emailA = 'tab-a@photstatt.local'
+    const emailB = 'tab-b@photstatt.local'
+    const startAt = new Date(2026, 6, 15, 10, 0).getTime()
+    const endAt = new Date(2026, 6, 15, 11, 0).getTime()
+
+    const repoA = new LocalPlanRepository(emailA)
+    const repoB = new LocalPlanRepository(emailB)
+    await repoA.create({
+      title: '账号 A 的初始计划',
+      note: '',
+      startAt,
+      endAt,
+      status: 'not_started',
+    })
+    await repoB.create({
+      title: '账号 B 的专属计划',
+      note: '',
+      startAt,
+      endAt,
+      status: 'in_progress',
+    })
+
+    writeSession({ email: emailA, displayName: '用户 A' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router],
+      },
+    })
+    await flushPromises()
+
+    const authStore = useAuthStore()
+    const todoStore = useTodoStore()
+    expect(todoStore.plans.map((p) => p.title)).toEqual(['账号 A 的初始计划'])
+
+    //模拟另一标签页给同账号 A 新增一条计划
+    await repoA.create({
+      title: '另一标签页新增的计划',
+      note: '',
+      startAt: startAt + 3_600_000,
+      endAt: endAt + 3_600_000,
+      status: 'not_started',
+    })
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: `${PLANS_STORAGE_KEY_PREFIX}${emailA}`,
+      }),
+    )
+    await flushPromises()
+    expect(todoStore.plans.map((p) => p.title)).toEqual([
+      '账号 A 的初始计划',
+      '另一标签页新增的计划',
+    ])
+
+    //模拟另一标签页切换到账号 B
+    writeSession({ email: emailB, displayName: '用户 B' })
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: SESSION_STORAGE_KEY,
+      }),
+    )
+    await flushPromises()
+    expect(authStore.currentEmail).toBe(emailB)
+    expect(todoStore.plans.map((p) => p.title)).toEqual(['账号 B 的专属计划'])
+
+    //模拟另一标签页退出登录：清空内存计划并跳转回 /login
+    clearSession()
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: SESSION_STORAGE_KEY,
+      }),
+    )
+    await flushPromises()
+    expect(authStore.isAuthenticated).toBe(false)
+    expect(todoStore.plans).toEqual([])
+    expect(router.currentRoute.value.path).toBe('/login')
+
+    //模拟另一标签页在当前停留在 /login 时完成登录：自动跳回首页
+    writeSession({ email: emailA, displayName: '用户 A' })
+    window.dispatchEvent(
+      new StorageEvent('storage', {
+        key: SESSION_STORAGE_KEY,
+      }),
+    )
+    await flushPromises()
+    expect(authStore.isAuthenticated).toBe(true)
+    expect(router.currentRoute.value.path).toBe('/')
+
     wrapper.unmount()
   })
 })

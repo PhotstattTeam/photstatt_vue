@@ -7,25 +7,28 @@ import { defineStore } from 'pinia'
 import { AccountRepositoryError, type AccountRepository } from '@/repositories/account-repository'
 import { LocalAccountRepository } from '@/repositories/local-account-repository'
 import {
-  isSystemRole,
-  PRESET_ADMIN_EMAIL,
+  resolveSystemRole,
   type AuthErrorCode,
   type RegisterInput,
   type Session,
   type SystemRole,
 } from '@/types/Account'
 import {
+  countCodePoints,
+  isValidEmail,
+  MAX_DISPLAY_NAME_LENGTH,
+  MAX_EMAIL_LENGTH,
+  normalizeEmail,
+} from '@/utils/account-rules'
+import {
   createPasswordSalt,
   digestPassword,
   isPasswordLengthValid,
+  PASSWORD_MAX_BYTES,
+  PASSWORD_MIN_BYTES,
   verifyPassword,
 } from '@/utils/password'
 import { clearSession, readSession, writeSession } from '@/utils/session'
-
-//定义账号字段长度与邮箱格式校验常量
-const MAX_EMAIL_LENGTH = 254
-const MAX_DISPLAY_NAME_LENGTH = 50
-const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 //定义统一认证异常类
 export class AuthError extends Error {
@@ -44,29 +47,11 @@ export interface AuthStoreDependencies {
   storage?: Storage
 }
 
-//将邮箱规范化为去空格小写形式
-function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase()
-}
-
-//按实际码点数计算字符串长度
-function charLength(value: string): number {
-  return [...value].length
-}
-
-//校验邮箱非空、长度与基本格式
-function isValidEmail(email: string): boolean {
-  return email.length > 0 && email.length <= MAX_EMAIL_LENGTH && BASIC_EMAIL_PATTERN.test(email)
-}
-
-//根据账号记录解析有效系统角色
-function resolveRole(email: string, rawRole: unknown): SystemRole {
-  if (isSystemRole(rawRole)) return rawRole
-  return email === PRESET_ADMIN_EMAIL ? 'admin' : 'user'
-}
-
 //将仓储异常映射为统一认证异常
-function mapRepositoryError(error: unknown): AuthError {
+function mapRepositoryError(
+  error: unknown,
+  validationCode: AuthErrorCode = 'INVALID_EMAIL',
+): AuthError {
   if (error instanceof AccountRepositoryError) {
     if (error.code === 'EMAIL_TAKEN') {
       return new AuthError('EMAIL_TAKEN', '该邮箱已注册')
@@ -74,10 +59,14 @@ function mapRepositoryError(error: unknown): AuthError {
     if (error.code === 'STORAGE_UNAVAILABLE') {
       return new AuthError('STORAGE_UNAVAILABLE', error.message)
     }
-    return new AuthError('INVALID_EMAIL', error.message)
+    return new AuthError(validationCode, error.message)
   }
 
-  return new AuthError('STORAGE_UNAVAILABLE', '本地存储不可用，无法保存账号信息')
+  const fallbackMessage =
+    error instanceof Error && error.message.trim()
+      ? error.message.trim()
+      : '认证服务暂不可用，请稍后重试'
+  return new AuthError('SERVICE_UNAVAILABLE', fallbackMessage)
 }
 
 //构建支持依赖注入的认证 Store 工厂
@@ -88,6 +77,8 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
     //初始化当前会话与加载状态
     const session = ref<Session | null>(readSession(deps.storage))
     const loading = ref(false)
+    let authSeq = 0
+    let activeLoadingSeq = 0
 
     //派生登录态、账号信息与语义化权限标识
     const isAuthenticated = computed(() => session.value !== null)
@@ -119,6 +110,9 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
 
     //从本地存储重新同步会话状态
     function restoreSession(): Session | null {
+      authSeq += 1
+      activeLoadingSeq = 0
+      loading.value = false
       session.value = readSession(deps.storage)
       return session.value
     }
@@ -129,20 +123,28 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
       const normalizedDisplayName = input.displayName.trim()
 
       if (!isValidEmail(email)) {
-        throw new AuthError('INVALID_EMAIL', '请输入合法的邮箱地址（不超过 254 个字符）')
+        throw new AuthError('INVALID_EMAIL', `请输入合法的邮箱地址（不超过 ${MAX_EMAIL_LENGTH} 个字符）`)
       }
 
       if (
-        charLength(normalizedDisplayName) < 1 ||
-        charLength(normalizedDisplayName) > MAX_DISPLAY_NAME_LENGTH
+        countCodePoints(normalizedDisplayName) < 1 ||
+        countCodePoints(normalizedDisplayName) > MAX_DISPLAY_NAME_LENGTH
       ) {
-        throw new AuthError('INVALID_DISPLAY_NAME', '显示名长度须为 1–50 个字符')
+        throw new AuthError(
+          'INVALID_DISPLAY_NAME',
+          `显示名长度须为 1–${MAX_DISPLAY_NAME_LENGTH} 个字符`,
+        )
       }
 
       if (!isPasswordLengthValid(input.password)) {
-        throw new AuthError('WEAK_PASSWORD', '密码长度须为 8–72 字节')
+        throw new AuthError(
+          'WEAK_PASSWORD',
+          `密码长度须为 ${PASSWORD_MIN_BYTES}–${PASSWORD_MAX_BYTES} 字节`,
+        )
       }
 
+      const seq = ++authSeq
+      activeLoadingSeq = seq
       loading.value = true
       try {
         const passwordSalt = createPasswordSalt()
@@ -158,16 +160,23 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
             systemRole: 'user',
           })
           .catch((error: unknown) => {
-            throw mapRepositoryError(error)
+            throw mapRepositoryError(error, 'INVALID_EMAIL')
           })
+
+        if (seq !== authSeq) {
+          throw new AuthError('REQUEST_ABORTED', '注册请求已取消')
+        }
 
         return persistSession({
           email: created.email,
           displayName: created.displayName,
-          systemRole: resolveRole(created.email, created.systemRole),
+          systemRole: resolveSystemRole(created.email, created.systemRole),
         })
       } finally {
-        loading.value = false
+        if (activeLoadingSeq === seq) {
+          activeLoadingSeq = 0
+          loading.value = false
+        }
       }
     }
     //公开注册账号固定赋予 user 角色，密码按 UTF-8 字节数校验 8–72 字节
@@ -176,16 +185,27 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
     async function login(email: string, password: string): Promise<Session> {
       const normalizedEmail = normalizeEmail(email)
       if (!isValidEmail(normalizedEmail)) {
-        throw new AuthError('INVALID_EMAIL', '请输入合法的邮箱地址（不超过 254 个字符）')
+        throw new AuthError('INVALID_EMAIL', `请输入合法的邮箱地址（不超过 ${MAX_EMAIL_LENGTH} 个字符）`)
       }
 
       if (!password) {
         throw new AuthError('INVALID_CREDENTIALS', '邮箱或密码错误')
       }
 
+      const seq = ++authSeq
+      activeLoadingSeq = seq
       loading.value = true
       try {
-        const account = await repository.findByEmail(normalizedEmail)
+        const account = await repository
+          .findByEmail(normalizedEmail)
+          .catch((error: unknown) => {
+            throw mapRepositoryError(error, 'INVALID_CREDENTIALS')
+          })
+
+        if (seq !== authSeq) {
+          throw new AuthError('REQUEST_ABORTED', '登录请求已取消')
+        }
+
         if (
           !account ||
           !verifyPassword(password, account.passwordSalt, account.passwordDigest)
@@ -196,16 +216,22 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
         return persistSession({
           email: account.email,
           displayName: account.displayName,
-          systemRole: resolveRole(account.email, account.systemRole),
+          systemRole: resolveSystemRole(account.email, account.systemRole),
         })
       } finally {
-        loading.value = false
+        if (activeLoadingSeq === seq) {
+          activeLoadingSeq = 0
+          loading.value = false
+        }
       }
     }
     //账号不存在与密码错误返回同一文案，避免泄露邮箱注册状态
 
     //退出登录并保留本地账号表与计划数据
     function logout(): void {
+      authSeq += 1
+      activeLoadingSeq = 0
+      loading.value = false
       clearSession(deps.storage)
       session.value = null
     }

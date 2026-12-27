@@ -71,13 +71,16 @@ describe('navigation link safety and resolution', () => {
   it('validates safe internal routes and external hrefs', () => {
     expect(isSafeInternalRoute('/docs')).toBe(true)
     expect(isSafeInternalRoute('//evil.example')).toBe(false)
+    expect(isSafeInternalRoute('/\\evil.example')).toBe(false)
     expect(isSafeInternalRoute('https://example.com')).toBe(false)
 
     expect(isSafeNavigationHref('https://github.com/PhotstattTeam')).toBe(true)
     expect(isSafeNavigationHref('http://localhost:5173')).toBe(true)
     expect(isSafeNavigationHref('/docs')).toBe(true)
+    expect(isSafeNavigationHref('https://')).toBe(false)
     expect(isSafeNavigationHref('javascript:alert(1)')).toBe(false)
     expect(isSafeNavigationHref('//evil.example/path')).toBe(false)
+    expect(isSafeNavigationHref('/\\evil.example/path')).toBe(false)
   })
 
   it('resolves internal, external and placeholder link kinds cleanly', () => {

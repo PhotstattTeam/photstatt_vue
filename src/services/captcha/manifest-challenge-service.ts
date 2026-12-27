@@ -1,6 +1,7 @@
 //基于 public/captcha/manifest.json 的动态 key/value 图像验证服务（MVP 本地实现）
 //二期接入后端时由 HttpChallengeService 替换，UI 组件与 composable 无需修改
 
+import { createPrefixedId } from '@/utils/storage'
 import {
   CAPTCHA_GRID_SIZE,
   loadCaptchaManifest,
@@ -54,10 +55,7 @@ const DEFAULT_TTL_MS = 5 * 60_000
 const DEFAULT_MAX_ATTEMPTS = 3
 
 function createOpaqueId(prefix: string): string {
-  const uuid = globalThis.crypto?.randomUUID?.()
-  if (uuid) return `${prefix}_${uuid}`
-
-  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  return createPrefixedId(prefix, '_')
 }
 
 function shuffle<T>(items: readonly T[], random: () => number): T[] {
@@ -90,6 +88,7 @@ export class ManifestChallengeService implements ChallengeService {
   private readonly random: () => number
   private readonly ttlMs: number
   private readonly maxAttempts: number
+  private inFlightManifest: Promise<CaptchaManifest> | null = null
 
   constructor(options: ManifestChallengeServiceOptions = {}) {
     this.staticManifest = options.manifest ? parseCaptchaManifest(options.manifest) : undefined
@@ -108,11 +107,28 @@ export class ManifestChallengeService implements ChallengeService {
 
   private async resolveManifest(): Promise<CaptchaManifest> {
     if (this.staticManifest) return this.staticManifest
-    return this.manifestLoader()
+    if (this.inFlightManifest) return this.inFlightManifest
+    const request = this.manifestLoader().finally(() => {
+      if (this.inFlightManifest === request) {
+        this.inFlightManifest = null
+      }
+    })
+    this.inFlightManifest = request
+    return request
+  }
+
+  //清理已过期或已使用的历史题目记录，防止长时间会话下 Map 无限增长
+  private pruneExpiredRecords(currentNow: number): void {
+    for (const [id, record] of this.records.entries()) {
+      if (record.used || currentNow > record.expiresAt) {
+        this.records.delete(id)
+      }
+    }
   }
 
   async createChallenge(purpose: ChallengePurpose): Promise<CaptchaChallenge> {
     const manifest = await this.resolveManifest()
+    this.pruneExpiredRecords(this.now())
 
     //按 value 分组，过滤出至少有 1 张图的有效分类
     const byValue = new Map<string, CaptchaManifestItem[]>()
@@ -212,9 +228,15 @@ export class ManifestChallengeService implements ChallengeService {
     }
   }
 
-  async verify(selection: ChallengeSelection): Promise<ChallengeResult> {
+  async verify(
+    selection: ChallengeSelection,
+    expectedPurpose?: ChallengePurpose,
+  ): Promise<ChallengeResult> {
     const record = this.records.get(selection.challengeId)
     if (!record || record.used) {
+      return { ok: false, reason: 'invalid' }
+    }
+    if (expectedPurpose && record.purpose !== expectedPurpose) {
       return { ok: false, reason: 'invalid' }
     }
     if (this.now() > record.expiresAt) {
@@ -237,14 +259,13 @@ export class ManifestChallengeService implements ChallengeService {
       }
     }
 
+    //验证通过立即标记为已使用，防止并发调用 verify + consume 产生 TOCTOU 重复签发 ticket
+    record.used = true
     return { ok: true }
   }
 
   async consume(challengeId: string): Promise<void> {
-    const record = this.records.get(challengeId)
-    if (record) {
-      record.used = true
-    }
+    this.records.delete(challengeId)
   }
 
   getDebugAnswer(challengeId: string): string[] {

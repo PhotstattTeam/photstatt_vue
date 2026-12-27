@@ -6,23 +6,25 @@
 
 ## 核心功能
 
-- **本地账号、角色权限、路由守卫与人机验证 (`/login`、`/register`、`/403`)**
+- **本地账号、角色权限、跨标签页同步与人机验证 (`/login`、`/register`、`/403`)**
   - 支持本地注册、登录、退出与演示账号快捷填入；内置 `admin` / `user` 系统角色区分，未登录访问受保护路由自动跳转登录并经站内安全校验防开放重定向，越权访问受角色保护路由自动拦截至 `/403`。
-  - 集成 3×3 九宫格图形人机验证：注册提交必经验证，登录连续失败 2 次后按「邮箱 + 客户端全局」双轨触发；连续验证失误 3 次进入 30 秒限流锁；验证通过签发绑定场景与邮箱的一次性 `ticket`（切换邮箱自动作废）。
+  - 支持多标签页状态同步（监听 `storage` 事件）：任一标签页登出、切换账号、修改同账号计划或切换主题时，其余标签页自动刷新状态、关闭旧账号编辑抽屉/弹窗并校正路由权限。
+  - 集成 3×3 九宫格图形人机验证：注册提交必经验证，登录连续失败 2 次后按「邮箱 + 客户端全局」双轨触发；连续验证失误 3 次进入 30 秒限流锁；验证通过签发绑定场景与邮箱的一次性 `ticket`（切换邮箱自动作废）；验证弹窗内置焦点陷阱、背景 `inert`/`aria-hidden` 隔离与全局 `Escape` 拦截。
 - **个人计划管理与紧急度预警 (`/`)**
   - 支持右侧抽屉新建/编辑计划、四态流转（未开始 / 进行中 / 已完成 / 已取消）、5 分钟刻度起止时间选择、列表快捷勾选完成与二次确认硬删除。
-  - 内置三级紧急度预警：自动识别「已逾期」（红框与标签）和「24h 内截止」（橙框与标签），同步驱动列表卡片变体与行内高亮。
-  - 支持按标题/备注多词（空格 AND）实时检索，以及按本地日期半开区间重叠筛选当日有效日程（含跨天排期）；无匹配结果时展示人物插画空态卡与一键清空。
+  - 支持自定义彩色标签（含四象限预设、历史标签复用、实时调色与独立键盘可操作移除按钮）及计划图片附件（支持本地选择、拖拽、粘贴压缩与外链添加，列表提供缩略图与大图预览弹窗）。
+  - 内置三级紧急度预警：自动识别「已逾期」（红框与标签）和「24h 内截止」（橙框与标签），同步驱动列表卡片变体与行内高亮，并通过 `useLiveClock` 定时及切回前台时自动刷新，跨过截止时间无需手动刷新页面。
+  - 支持按标题/备注多词（空格 AND）实时检索、按本地日期半开区间重叠筛选当日有效日程（含跨天排期），以及按自定义标签筛选；无匹配结果时展示人物插画空态卡与一键清空。
 - **数据统计 (`/insights`)**
   - 与个人计划主页实时共享状态，汇总全部计划、待处理、已完成、完成率与整体完成进度条。
-  - 提供时间分布看板（已延期提醒、24h 临近截止计数、今日安排、未来 7 天日程、非已取消累计排期时长）、四态占比分布、当前账号与本地存储元数据、待推进清单及近期日程时间轴。
+  - 提供时间分布看板（已延期提醒、24h 临近截止计数、今日安排、未来 7 天日程、非已取消累计排期时长）、四态占比分布、当前账号与本地存储元数据、带标签与附图计数的待推进清单及近期日程时间轴，并随时间推移与跨本地午夜自动刷新。
 - **Markdown 帮助文档中心 (`/docs`、`/docs/:slug`)**
   - 独立文档布局（避免双侧栏），含粘性面包屑顶栏、紧凑账号菜单与左侧可折叠分类目录树（移动端自动收起为抽屉）。
-  - 基于 `src/content/docs/**/*.md` 自动扫描，支持 YAML Frontmatter（含 `visibility: all | admin` 权限控制）、正文插图（相对路径资产 / `public/` / 外链）、内置几何封面与外图失败回退、中英文自动字数统计、置顶与日期排序及上下篇导航。
-  - 使用 `markdown-it` + `DOMPurify` 安全渲染防 XSS；阅读态自动切换三栏布局，在右侧展示「本页面索引」（TOC）大纲导航，支持标题锚点自动去重、按层级缩进、滚动联动高亮与点击平滑跳转；无权访问管理员文档时展示 403 状态插画卡。
+  - 基于 `src/content/docs/**/*.md` 自动扫描，支持 YAML Frontmatter（含 `visibility: all | admin` 权限控制与行尾 `#` 注释剥离）、正文插图（相对路径资产 / `public/` / 外链，含非法 `%` 编码安全容错）、内置几何封面与外图失败回退、中英文自动字数统计、置顶与日期排序及上下篇导航。
+  - 使用 `markdown-it` + `DOMPurify` 安全渲染防 XSS；阅读态自动切换三栏布局，在右侧展示「本页面索引」（TOC）大纲导航，支持标题锚点全局唯一去重、按层级缩进、滚动联动高亮与点击平滑跳转；无权访问管理员文档时展示 403 状态插画卡。
 - **站点导航页 (`/navigation`)**
   - 由 `src/content/navigation/links.ts` 单文件集中维护分类与磁贴，支持站内路由、外部链接与「筹备中」占位磁贴三种形态自动识别，以及安全协议校验。
-  - 提供入口统计、多词空格 AND 实时检索、分类筛选标签与基于 `roles` 的角色可见性控制（区分面向外部用户的公开 `API` 服务入口与仅管理员可见的内部 `API 接口文档` 契约页）。
+  - 提供入口统计、多词空格 AND 实时检索、无障碍分类筛选按钮组（`role="group"` + `aria-pressed`）与基于 `roles` 的角色可见性控制（区分面向外部用户的公开 `API` 服务入口与仅管理员可见的内部 `API 接口文档` 契约页）。
 - **友情链接页 (`/friends`)**
   - 由 `src/content/friends/links.ts` 单文件集中维护友站列表，采用全站统一页头与 4 列响应式居中竖排卡片网格。
   - 支持站点 Logo 图标（支持外链或 `public/` 根路径，无图或加载失败自动留白对齐）、置顶排序、临时停用及外链安全跳转（`noopener noreferrer`）。
@@ -64,7 +66,7 @@ photstatt_vue/
     ├── main.css                            # 全局样式入口、画布底色与滚动条规范
     ├── styles/
     │   └── theme-overrides.css             # 应用层主题微调样式
-    ├── App.vue                             # 应用根壳层：主题/消息 Provider、侧边栏、转场与页脚
+    ├── App.vue                             # 应用根壳层：主题/消息 Provider、侧边栏、转场、页脚与跨标签页同步
     ├── router/
     │   ├── index.ts                        # 路由表（/login /register / /insights /docs /docs/:slug /navigation /friends /403）与守卫
     │   └── redirect.ts                     # 站内安全重定向校验（防开放重定向）
@@ -78,9 +80,9 @@ photstatt_vue/
     │   ├── FriendsView.vue                 # 友情链接页（4 列响应式居中友站卡片网格）
     │   └── ForbiddenView.vue               # 通用 403 无访问权限状态页
     ├── components/
-    │   ├── common/                         # 通用壳层组件（AccountMenu / ThemeSwitcher / StateCharacterCard / link）
-    │   ├── todo/                           # 计划业务组件（TodoEditorDrawer）
-    │   ├── captcha/                        # 图形人机验证弹窗与九宫格（ChallengeSheet / ImageChallenge）
+    │   ├── common/                         # 通用壳层组件（AppPage / AccountMenu / ThemeSwitcher / StateCharacterCard / link）
+    │   ├── todo/                           # 计划业务组件（TodoEditorDrawer / PlanTagEditor / PlanImageAttachments / PlanTagBadge）
+    │   ├── captcha/                        # 图形人机验证弹窗与九宫格（CaptchaDialog / ChallengeSheet / ImageChallenge）
     │   ├── docs/                           # 文档中心组件（DocSidebar / DocCard / DocArticleReader / DocCoverArtwork / DocToc）
     │   ├── navigation/                     # 导航页磁贴组件（NavigationLinkCard）
     │   └── friends/                        # 友情链接卡片组件（FriendLinkCard）
@@ -89,7 +91,8 @@ photstatt_vue/
     │   ├── navigation/                     # 导航页分类与磁贴集中配置（links.ts）
     │   └── friends/                        # 友情链接站点集中配置（links.ts）
     ├── composables/
-    │   └── use-captcha-challenge.ts        # 人机验证交互编排组合式函数
+    │   ├── use-captcha-challenge.ts        # 人机验证交互编排组合式函数
+    │   └── use-live-clock.ts               # 定时及切回前台刷新的实时时钟组合式函数
     ├── stores/
     │   ├── auth.ts                         # 认证会话与系统角色状态管理（Pinia）
     │   ├── todo.ts                         # 个人计划列表状态管理（随登录邮箱同步隔离）
@@ -111,7 +114,7 @@ photstatt_vue/
     │   ├── Friends.ts                      # 友情链接站点实体与状态类型定义
     │   └── router.ts                       # 路由元信息类型扩展
     └── utils/
-        ├── plan.ts                         # 计划标题/备注规范化与状态守卫
+        ├── plan.ts                         # 计划标题/备注、自定义标签配色与图片附件校验压缩工具
         ├── plan-filter.ts                  # 词条与有效日期重叠筛选纯函数
         ├── plan-insights.ts                # 统计汇总、已延期与时间分布纯函数
         ├── plan-urgency.ts                 # 逾期与 24h 临近截止紧急度判定
@@ -121,6 +124,7 @@ photstatt_vue/
         ├── navigation.ts                   # 导航链接安全校验、角色过滤、检索、分组与统计纯函数
         ├── friends.ts                      # 友链外链与图标协议校验、状态解析与排序纯函数
         ├── state-artwork.ts                # 6 种已启用页面状态插画元数据与路径解析
+        ├── account-rules.ts                # 账号邮箱、密码与显示名统一校验常量与表单规则
         ├── password.ts                     # 本地密码加盐摘要与 UTF-8 字节长度校验
         ├── session.ts                      # 本地会话读写与角色补全工具
         └── theme.ts                        # 主题偏好读写与文档属性同步
@@ -183,12 +187,12 @@ npm run dev
 ```markdown
 ---
 title: 我的第一篇指南
-categoryId: getting_started     # 可选 getting_started | guides（放到同名子目录时可省略）
+categoryId: getting_started
 publishedAt: 2026-12-12
-visibility: all                 # 可选 all | admin（缺省按 all 处理，admin 仅管理员可见）
-pinned: true                    # 可选：置顶展示
-coverVariant: timeline          # 可选：blueprint | grid | timeline | shield | filter | insights
-coverImage: ./assets/cover.png  # 可选：支持相对路径、/public 根路径或 https 外链
+visibility: all
+pinned: true
+coverVariant: timeline
+coverImage: ./assets/cover.png
 ---
 
 ## 操作步骤
@@ -198,9 +202,11 @@ coverImage: ./assets/cover.png  # 可选：支持相对路径、/public 根路�
 ![界面截图](./assets/screenshot.png)
 ```
 
+- 常用 Frontmatter 字段说明：`categoryId` 可选 `getting_started | guides`（放到同名子目录时可省略）；`visibility` 可选 `all | admin`（缺省按 `all` 处理，`admin` 仅管理员可见）；`pinned` 可选 `true | false`；`coverVariant` 可选 `blueprint | grid | timeline | shield | filter | insights`；`coverImage` 支持相对路径、`/public` 根路径或 `https` 外链。
 - 图片可放在 `src/content/docs/assets/` 并用相对路径引用（Vite 自动打包），或放进 `public/` 通过根路径引用。
 - 若需新增文档分类，同步更新 `src/types/Docs.ts` 的 `DOC_CATEGORY_IDS` 与 `src/content/docs/categories.ts`。
 - 仓库 `src/content/docs/guides/` 下已内置 3 篇管理员维护手册（`how-to-add-docs.md`、`how-to-add-friends.md`、`how-to-add-navigation-tiles.md`），管理员登录后可在 `/docs` 直接查阅。
+- **一期静态打包边界**：当前所有 `.md` 文件在构建期通过 `import.meta.glob` 打包进前端静态资源，`visibility: admin` 仅作前端界面展示隔离；请勿在前端仓库文档中存放敏感凭证，真实权限隔离需在二期接入后端受保护文档接口后完成。
 
 ### 2. 维护导航页面磁贴 (`/navigation`)
 
@@ -237,6 +243,9 @@ coverImage: ./assets/cover.png  # 可选：支持相对路径、/public 根路�
 ```sh
 # 类型检查（vue-tsc）
 npm run type-check
+
+# 静态检查（仅校验不自动修改，适合 CI / 自检）
+npm run lint:check
 
 # 代码静态检查并自动修复（oxlint + eslint）
 npm run lint

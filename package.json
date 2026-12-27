@@ -14,7 +14,9 @@
     "lint:check": "oxlint . && eslint .",
     "lint:oxlint": "oxlint . --fix",
     "lint:eslint": "eslint . --fix --cache",
-    "format": "prettier --write --experimental-cli src/"
+    "format": "prettier --write --experimental-cli src/",
+    "index:gen": "node vibe-index/generate-code-index.mjs",
+    "index:check": "node vibe-index/generate-code-index.mjs --check"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

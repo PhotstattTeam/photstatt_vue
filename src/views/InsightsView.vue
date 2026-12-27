@@ -3,15 +3,15 @@
 //二期接入后端统计接口时保留页面结构。
 
 import { computed, onMounted } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import {
+  UiAlert,
   UiButton,
   UiCard,
   UiDescriptions,
   UiDescriptionsItem,
   UiEmpty,
   UiFlex,
-  UiPage,
   UiProgress,
   UiSpin,
   UiStatistic,
@@ -19,37 +19,37 @@ import {
   UiText,
   UiTimeline,
   UiTimelineItem,
-  UiTitle,
 } from 'photstatt-ui'
 
-import PlanTagBadge from '@/components/todo/PlanTagBadge.vue'
+import AppPage from '@/components/common/AppPage.vue'
+import PlanMetaTagList from '@/components/todo/PlanMetaTagList.vue'
+import { useLiveClock } from '@/composables/use-live-clock'
 import {
   PLANS_STORAGE_KEY_PREFIX,
   PLANS_STORAGE_VERSION,
 } from '@/repositories/local-plan-repository'
 import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
-import { PLAN_STATUS_LABELS, type PlanStatus } from '@/types/TodoConstant'
-import { getPlanInsights, type PlanInsightItem } from '@/utils/plan-insights'
+import { PLAN_STATUS_TAG_TYPES, type PlanStatus } from '@/types/TodoConstant'
+import {
+  getPendingPlans,
+  getPlanStatusInsights,
+  getPlanTimeInsights,
+  getTimelinePlans,
+  type PlanInsightItem,
+} from '@/utils/plan-insights'
 import {
   countUrgentPlans,
-  getHighestPlanUrgency,
   getPlanUrgency,
   resolveUrgencyCardVariant,
+  type PlanUrgency,
 } from '@/utils/plan-urgency'
+import { buildScopedStorageKey } from '@/utils/storage'
 import { formatPlanRange } from '@/utils/time'
 
-//定义计划四态对应的展示语义
-type StatusTagType = 'default' | 'info' | 'success' | 'warning'
+//定义计划四态对应的进度条与时间轴语义
 type ProgressStatus = 'default' | 'success' | 'warning' | 'error'
 type TimelineType = 'default' | 'info' | 'success' | 'warning' | 'error'
-
-const PLAN_STATUS_TAG_TYPES: Record<PlanStatus, StatusTagType> = {
-  not_started: 'default',
-  in_progress: 'info',
-  completed: 'success',
-  cancelled: 'warning',
-}
 
 const PLAN_STATUS_PROGRESS_STATUS: Record<PlanStatus, ProgressStatus> = {
   not_started: 'default',
@@ -63,36 +63,58 @@ const authStore = useAuthStore()
 const todoStore = useTodoStore()
 const router = useRouter()
 
-//锁定本次访问的统计基准时间
-const insightsNow = Date.now()
-//进入页面时固定当前时间，避免同次渲染内延期数漂移
+//维护随时间推移与页面重回前台自动刷新的统计基准时间
+const { now: insightsNow } = useLiveClock()
 
 //派生当前账号名与本地存储键
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
 
-const storageKey = computed(() => {
-  const normalizedEmail = authStore.currentEmail.trim().toLowerCase()
-  return normalizedEmail ? `${PLANS_STORAGE_KEY_PREFIX}${normalizedEmail}` : '未登录'
-})
+const storageKey = computed(() =>
+  authStore.currentEmail.trim()
+    ? buildScopedStorageKey(PLANS_STORAGE_KEY_PREFIX, authStore.currentEmail)
+    : '未登录',
+)
 //邮箱去空格并转小写，与本地仓储分键规则保持一致
 
-//汇总统计指标与卡片紧急度变体
-const insights = computed(() => getPlanInsights(todoStore.plans, insightsNow))
-const urgencyCounts = computed(() => countUrgentPlans(todoStore.plans, insightsNow))
-const highestUrgency = computed(() => getHighestPlanUrgency(todoStore.plans, insightsNow))
+//拆分与时间无关的汇总/状态分布，模板直接绑定避免被 60 秒时钟连带重算
+const summary = computed(() => todoStore.summary)
+const statuses = computed(() => getPlanStatusInsights(todoStore.plans))
+
+//随基准时间更新的时间分布、待推进与时间轴
+const timeInsights = computed(() => getPlanTimeInsights(todoStore.plans, insightsNow.value))
+const urgencyCounts = computed(() => countUrgentPlans(todoStore.plans, insightsNow.value))
+const highestUrgency = computed<PlanUrgency>(() => {
+  if (urgencyCounts.value.overdueCount > 0) return 'overdue'
+  if (urgencyCounts.value.deadlineSoonCount > 0) return 'deadline_soon'
+  return 'normal'
+})
 const urgentCardVariant = computed(() => resolveUrgencyCardVariant(highestUrgency.value))
 
-//判断待推进项是否处于临近截止态
-function isDeadlineSoonItem(item: PlanInsightItem): boolean {
-  return !item.overdue && getPlanUrgency(item.plan, insightsNow) === 'deadline_soon'
-}
+const pendingRows = computed(() =>
+  getPendingPlans(todoStore.plans, insightsNow.value).map((item) => ({
+    ...item,
+    deadlineSoon:
+      !item.overdue && getPlanUrgency(item.plan, insightsNow.value) === 'deadline_soon',
+    formattedRange: formatPlanRange(item.plan.startAt, item.plan.endAt),
+  })),
+)
+
+const timelineRows = computed(() =>
+  getTimelinePlans(todoStore.plans, insightsNow.value).map((item) => ({
+    ...item,
+    deadlineSoon:
+      !item.overdue && getPlanUrgency(item.plan, insightsNow.value) === 'deadline_soon',
+    timelineType: resolveTimelineType(item),
+    formattedRange: formatPlanRange(item.plan.startAt, item.plan.endAt),
+  })),
+)
 
 //计算整体进度条的状态语义
 const completionProgressStatus = computed<ProgressStatus>(() => {
-  if (insights.value.summary.totalCount > 0 && insights.value.summary.completionRate === 100) {
+  if (summary.value.totalCount > 0 && summary.value.completionRate === 100) {
     return 'success'
   }
-  if (insights.value.time.overdueCount > 0) {
+  if (timeInsights.value.overdueCount > 0) {
     return 'warning'
   }
   return 'default'
@@ -120,77 +142,91 @@ function goToPlans(): void {
   void router.push('/')
 }
 
-//挂载时加载当前邮箱名下计划
+//重新加载当前账号的计划数据
+function reloadPlans(): void {
+  void todoStore.load().catch(() => {})
+}
+
+//挂载时加载当前邮箱名下计划：已有数据时后台静默刷新避免切页闪烁
 onMounted(() => {
-  void todoStore.load()
+  if (todoStore.plans.length > 0 && !todoStore.loadError) {
+    void todoStore.load({ silent: true }).catch(() => {})
+    return
+  }
+  reloadPlans()
 })
 //防止直接刷新 /insights 时因内存为空误显空态
 </script>
 
 <template>
-  <UiPage class="insights-page-root">
-    <div class="insights-page">
-      <header class="insights-header">
-        <div class="insights-header__intro">
-          <UiText level="meta" tag="p" class="insights-eyebrow">PHOTSTATT / PLAN INSIGHTS</UiText>
-          <UiTitle level="display" tag="h1" class="insights-title">数据统计</UiTitle>
-          <UiText level="support" tag="p" class="insights-subtitle">
-            当前账号：{{ currentUserName }}
-            <template v-if="authStore.currentEmail && authStore.displayName">
-              （{{ authStore.currentEmail }}）
-            </template>
-            · 与「个人计划」共享实时状态，新增、勾选或删除计划后自动同步。
-          </UiText>
+  <AppPage eyebrow="PHOTSTATT / PLAN INSIGHTS" title="数据统计" back-to="/">
+    <template #description>
+      当前账号：{{ currentUserName }}
+      <template v-if="authStore.currentEmail && authStore.displayName">
+        （{{ authStore.currentEmail }}）
+      </template>
+      · 与「个人计划」共享实时状态，新增、勾选或删除计划后自动同步。
+    </template>
+
+    <UiSpin :show="todoStore.loading" description="正在加载统计数据...">
+        <div v-if="!todoStore.loading && todoStore.loadError" class="flex flex-col gap-3">
+          <UiAlert type="error" title="统计数据加载失败" :description="todoStore.loadError" />
+          <div>
+            <UiButton attr-type="button" type="primary" size="small" @click="reloadPlans">
+              重新加载
+            </UiButton>
+          </div>
         </div>
 
-        <div class="insights-header__actions">
-          <RouterLink class="insights-back ui-type-meta" to="/">← 返回个人计划</RouterLink>
-        </div>
-      </header>
-
-      <UiSpin :show="todoStore.loading" description="正在加载统计数据...">
-        <div class="insights-content">
-          <section class="insights__stats" aria-label="核心计划统计">
+        <div v-else class="flex flex-col gap-4">
+          <section
+            class="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4"
+            aria-label="核心计划统计"
+          >
             <UiCard size="small" variant="subtle">
-              <UiStatistic label="全部计划" :value="insights.summary.totalCount" />
+              <UiStatistic label="全部计划" :value="summary.totalCount" />
             </UiCard>
             <UiCard size="small" variant="subtle">
-              <UiStatistic label="待处理" :value="insights.summary.pendingCount" />
+              <UiStatistic label="待处理" :value="summary.pendingCount" />
             </UiCard>
             <UiCard size="small" variant="subtle">
-              <UiStatistic label="已完成" :value="insights.summary.completedCount" />
+              <UiStatistic label="已完成" :value="summary.completedCount" />
             </UiCard>
             <UiCard size="small" variant="subtle">
               <UiStatistic
                 label="完成率"
-                :value="insights.summary.completionRate"
+                :value="summary.completionRate"
                 suffix="%"
               />
             </UiCard>
           </section>
 
-          <section class="insights__metadata" aria-label="时间分布与状态分布">
+          <section
+            class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1"
+            aria-label="时间分布与状态分布"
+          >
             <UiCard title="时间分布" :variant="urgentCardVariant">
-              <UiText level="support" tag="p" class="insights__card-hint">
+              <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
                 已延期仅统计未开始与进行中且已过结束时间的计划；24 小时内临近截止会以橙色提醒；今日与未来 7 天按时间段重叠统计；累计排期不含已取消计划。
               </UiText>
 
-              <div class="insights__time-grid">
+              <div class="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
                 <div
-                  class="insights__time-tile"
+                  class="flex flex-col justify-between gap-2 rounded-ui border border-line bg-subtle p-3"
                   :class="{
-                    'insights__time-tile--overdue': insights.time.overdueCount > 0,
-                    'insights__time-tile--deadline':
-                      insights.time.overdueCount === 0 && urgencyCounts.deadlineSoonCount > 0,
+                    'insights__time-tile--overdue border-danger! border-l-4!':
+                      timeInsights.overdueCount > 0,
+                    'insights__time-tile--deadline border-warning! border-l-4!':
+                      timeInsights.overdueCount === 0 && urgencyCounts.deadlineSoonCount > 0,
                   }"
                 >
                   <UiStatistic
                     label="已延期"
-                    :value="insights.time.overdueCount"
+                    :value="timeInsights.overdueCount"
                     size="small"
                   />
-                  <div class="insights__tile-footer">
-                    <UiTag v-if="insights.time.overdueCount > 0" type="error" size="small">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <UiTag v-if="timeInsights.overdueCount > 0" type="error" size="small">
                       需尽快处理
                     </UiTag>
                     <UiTag
@@ -201,50 +237,56 @@ onMounted(() => {
                       24h 内截止 {{ urgencyCounts.deadlineSoonCount }} 条
                     </UiTag>
                     <UiText
-                      v-if="insights.time.overdueCount > 0"
+                      v-if="timeInsights.overdueCount > 0"
                       level="meta"
                       tag="span"
-                      class="insights__overdue-text"
+                      class="text-danger!"
                     >
-                      共 {{ insights.time.overdueCount }} 条超时未完成
+                      共 {{ timeInsights.overdueCount }} 条超时未完成
                     </UiText>
-                    <UiText v-else level="meta" tag="span" class="insights__tile-note">
+                    <UiText v-else level="meta" tag="span" class="text-muted!">
                       当前无延期计划
                     </UiText>
                   </div>
                 </div>
 
-                <div class="insights__time-tile">
+                <div
+                  class="flex flex-col justify-between gap-2 rounded-ui border border-line bg-subtle p-3"
+                >
                   <UiStatistic
                     label="今日安排"
-                    :value="insights.time.todayCount"
+                    :value="timeInsights.todayCount"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="insights__tile-note">
+                  <UiText level="meta" tag="span" class="text-muted!">
                     与本地今天存在重叠
                   </UiText>
                 </div>
 
-                <div class="insights__time-tile">
+                <div
+                  class="flex flex-col justify-between gap-2 rounded-ui border border-line bg-subtle p-3"
+                >
                   <UiStatistic
                     label="未来 7 天"
-                    :value="insights.time.nextSevenDaysCount"
+                    :value="timeInsights.nextSevenDaysCount"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="insights__tile-note">
+                  <UiText level="meta" tag="span" class="text-muted!">
                     含今天共 7 日排期
                   </UiText>
                 </div>
 
-                <div class="insights__time-tile">
+                <div
+                  class="flex flex-col justify-between gap-2 rounded-ui border border-line bg-subtle p-3"
+                >
                   <UiStatistic
                     label="累计排期时长"
-                    :value="insights.time.scheduledHours"
+                    :value="timeInsights.scheduledHours"
                     :precision="1"
                     suffix="小时"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="insights__tile-note">
+                  <UiText level="meta" tag="span" class="text-muted!">
                     非已取消计划累计
                   </UiText>
                 </div>
@@ -252,21 +294,21 @@ onMounted(() => {
             </UiCard>
 
             <UiCard title="状态分布">
-              <UiText level="support" tag="p" class="insights__card-hint">
+              <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
                 按个人计划四态（未开始 / 进行中 / 已完成 / 已取消）统计数量与占比。
               </UiText>
 
-              <div class="insights__status-list">
+              <div class="flex flex-col gap-3">
                 <div
-                  v-for="item in insights.statuses"
+                  v-for="item in statuses"
                   :key="item.status"
-                  class="insights__status-row"
+                  class="insights__status-row flex flex-col gap-2"
                 >
-                  <div class="insights__status-head">
+                  <div class="flex items-center justify-between gap-3">
                     <UiTag :type="PLAN_STATUS_TAG_TYPES[item.status]" size="small">
                       {{ item.label }}
                     </UiTag>
-                    <UiText level="meta" tag="span" class="insights__status-count">
+                    <UiText level="meta" tag="span" class="text-muted!">
                       {{ item.count }} 条 · {{ item.percentage }}%
                     </UiText>
                   </div>
@@ -280,29 +322,32 @@ onMounted(() => {
             </UiCard>
           </section>
 
-          <section class="insights__grid" aria-label="进度、存储与日程明细">
+          <section
+            class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1"
+            aria-label="进度、存储与日程明细"
+          >
             <UiCard title="整体完成进度">
               <UiFlex vertical :size="12">
                 <UiProgress
-                  :percentage="insights.summary.completionRate"
+                  :percentage="summary.completionRate"
                   :status="completionProgressStatus"
                   label="已完成计划占比"
                 />
                 <UiText
-                  v-if="insights.summary.totalCount === 0"
+                  v-if="summary.totalCount === 0"
                   tag="p"
                   level="support"
-                  class="insights__summary-copy"
+                  class="m-0 text-muted-strong!"
                 >
                   当前还没有个人计划，前往「个人计划」新建第一条日程后即可在此查看进度汇总。
                 </UiText>
-                <UiText v-else tag="p" level="support" class="insights__summary-copy">
-                  共 {{ insights.summary.totalCount }} 条计划：已完成
-                  {{ insights.summary.completedCount }} 条、待处理
-                  {{ insights.summary.pendingCount }} 条、已取消
-                  {{ insights.summary.cancelledCount }} 条
-                  <template v-if="insights.time.overdueCount > 0">
-                    ，其中 {{ insights.time.overdueCount }} 条已延期，建议优先处理。
+                <UiText v-else tag="p" level="support" class="m-0 text-muted-strong!">
+                  共 {{ summary.totalCount }} 条计划：已完成
+                  {{ summary.completedCount }} 条、待处理
+                  {{ summary.pendingCount }} 条、已取消
+                  {{ summary.cancelledCount }} 条
+                  <template v-if="timeInsights.overdueCount > 0">
+                    ，其中 {{ timeInsights.overdueCount }} 条已延期，建议优先处理。
                   </template>
                   <template v-else>，当前推进节奏正常。</template>
                 </UiText>
@@ -322,61 +367,54 @@ onMounted(() => {
                   label="Schema 版本"
                   :value="`v${PLANS_STORAGE_VERSION}`"
                 />
-                <UiDescriptionsItem label="计划总数" :value="insights.summary.totalCount" />
-                <UiDescriptionsItem label="已延期数" :value="insights.time.overdueCount" />
+                <UiDescriptionsItem label="计划总数" :value="summary.totalCount" />
+                <UiDescriptionsItem label="已延期数" :value="timeInsights.overdueCount" />
               </UiDescriptions>
             </UiCard>
 
-            <UiCard title="待推进计划" class="insights__wide" :variant="urgentCardVariant">
+            <UiCard
+              title="待推进计划"
+              class="col-span-full max-[800px]:col-auto"
+              :variant="urgentCardVariant"
+            >
               <template #header-extra>
-                <UiText level="meta" tag="span" class="insights__card-meta">
-                  按开始时间升序 · 共 {{ insights.pendingPlans.length }} 条
+                <UiText level="meta" tag="span" class="text-muted!">
+                  按开始时间升序 · 共 {{ pendingRows.length }} 条
                 </UiText>
               </template>
 
-              <UiFlex v-if="insights.pendingPlans.length > 0" vertical :size="0">
+              <UiFlex v-if="pendingRows.length > 0" vertical :size="0">
                 <div
-                  v-for="item in insights.pendingPlans"
+                  v-for="item in pendingRows"
                   :key="item.plan.id"
-                  class="insights__plan-row"
+                  class="flex flex-col gap-1 border-b border-line-soft py-3 first:pt-0 last:border-b-0 last:pb-0"
                   :class="{
-                    'insights__plan-row--overdue': item.overdue,
-                    'insights__plan-row--deadline': isDeadlineSoonItem(item),
+                    'border-l-4 border-l-danger pl-3': item.overdue,
+                    'border-l-4 border-l-warning pl-3': item.deadlineSoon,
                   }"
                 >
-                  <div class="insights__plan-head">
-                    <UiText tag="p" level="item" class="insights__plan-title">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <UiText tag="p" level="item" class="m-0 break-words text-ink!">
                       {{ item.plan.title }}
                     </UiText>
-                    <UiFlex :size="8" align="center" wrap>
-                      <UiTag :type="PLAN_STATUS_TAG_TYPES[item.plan.status]" size="small">
-                        {{ PLAN_STATUS_LABELS[item.plan.status] }}
-                      </UiTag>
-                      <UiTag v-if="item.overdue" type="error" size="small">已延期</UiTag>
-                      <UiTag v-else-if="isDeadlineSoonItem(item)" type="warning" size="small">
-                        24h 内截止
-                      </UiTag>
-                      <UiTag v-if="(item.plan.images?.length ?? 0) > 0" type="default" size="small">
-                        附图 {{ item.plan.images.length }}
-                      </UiTag>
-                      <PlanTagBadge
-                        v-for="tag in item.plan.tags ?? []"
-                        :key="tag.id"
-                        :label="tag.label"
-                        :color="tag.color"
-                      />
-                    </UiFlex>
+                    <PlanMetaTagList
+                      :status="item.plan.status"
+                      :overdue="item.overdue"
+                      :deadline-soon="item.deadlineSoon"
+                      :image-count="item.plan.images?.length ?? 0"
+                      :tags="item.plan.tags ?? []"
+                    />
                   </div>
 
-                  <UiText tag="p" level="meta" class="insights__plan-time">
-                    {{ formatPlanRange(item.plan.startAt, item.plan.endAt) }}
+                  <UiText tag="p" level="meta" class="m-0 text-muted!">
+                    {{ item.formattedRange }}
                   </UiText>
 
                   <UiText
                     v-if="item.plan.note"
                     tag="p"
                     level="support"
-                    class="insights__plan-note"
+                    class="m-0 break-words whitespace-pre-wrap text-muted-strong!"
                   >
                     {{ item.plan.note }}
                   </UiText>
@@ -386,7 +424,7 @@ onMounted(() => {
               <UiEmpty
                 v-else
                 :description="
-                  insights.summary.totalCount === 0
+                  summary.totalCount === 0
                     ? '当前还没有个人计划，前往创建第一条日程吧。'
                     : '所有进行中的计划均已处理完毕，可以前往新建下一阶段安排。'
                 "
@@ -399,42 +437,34 @@ onMounted(() => {
               </UiEmpty>
             </UiCard>
 
-            <UiCard title="近期日程时间轴" class="insights__wide">
+            <UiCard title="近期日程时间轴" class="col-span-full max-[800px]:col-auto">
               <template #header-extra>
-                <UiText level="meta" tag="span" class="insights__card-meta">
-                  展示 {{ insights.timelinePlans.length }} / 共 {{ insights.summary.totalCount }} 条
+                <UiText level="meta" tag="span" class="text-muted!">
+                  展示 {{ timelineRows.length }} / 共 {{ summary.totalCount }} 条
                 </UiText>
               </template>
 
-              <UiTimeline v-if="insights.timelinePlans.length > 0">
+              <UiTimeline v-if="timelineRows.length > 0">
                 <UiTimelineItem
-                  v-for="item in insights.timelinePlans"
+                  v-for="item in timelineRows"
                   :key="item.plan.id"
-                  :type="resolveTimelineType(item)"
+                  :type="item.timelineType"
                   :title="item.plan.title"
-                  :time="formatPlanRange(item.plan.startAt, item.plan.endAt)"
+                  :time="item.formattedRange"
                 >
                   <UiFlex vertical :size="6">
-                    <UiFlex :size="8" align="center" wrap>
-                      <UiTag :type="PLAN_STATUS_TAG_TYPES[item.plan.status]" size="small">
-                        {{ PLAN_STATUS_LABELS[item.plan.status] }}
-                      </UiTag>
-                      <UiTag v-if="item.overdue" type="error" size="small">已延期</UiTag>
-                      <UiTag v-if="(item.plan.images?.length ?? 0) > 0" type="default" size="small">
-                        附图 {{ item.plan.images.length }}
-                      </UiTag>
-                      <PlanTagBadge
-                        v-for="tag in item.plan.tags ?? []"
-                        :key="tag.id"
-                        :label="tag.label"
-                        :color="tag.color"
-                      />
-                    </UiFlex>
+                    <PlanMetaTagList
+                      :status="item.plan.status"
+                      :overdue="item.overdue"
+                      :deadline-soon="item.deadlineSoon"
+                      :image-count="item.plan.images?.length ?? 0"
+                      :tags="item.plan.tags ?? []"
+                    />
                     <UiText
                       v-if="item.plan.note"
                       tag="p"
                       level="support"
-                      class="insights__timeline-note"
+                      class="m-0 break-words whitespace-pre-wrap text-muted-strong!"
                     >
                       {{ item.plan.note }}
                     </UiText>
@@ -456,140 +486,16 @@ onMounted(() => {
           </section>
         </div>
       </UiSpin>
-    </div>
-  </UiPage>
+  </AppPage>
 </template>
 
 <style scoped>
-.insights-page-root {
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
-.insights-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-6);
-  width: min(64rem, 100%);
-  margin: 0 auto;
-  padding: var(--ui-space-6) var(--ui-space-5) var(--ui-space-8);
-}
-
-.insights-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--ui-space-4);
-}
-
-.insights-header__intro {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  min-width: 0;
-}
-
-.insights-eyebrow {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.insights-title {
-  margin: 0;
-}
-
-.insights-subtitle {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.insights-header__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-3);
-}
-
-.insights-back {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--ui-space-2) var(--ui-space-3);
-  color: var(--ui-color-accent);
-  text-decoration: none;
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  background: var(--ui-surface-subtle);
-  transition:
-    border-color var(--ui-motion-base) var(--ui-ease-standard),
-    background-color var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.insights-back:hover,
-.insights-back:focus-visible {
-  border-color: var(--ui-color-accent);
-  background: var(--ui-surface-hover);
-  text-decoration: underline;
-}
-
-.insights-back:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.insights-content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-4);
-}
-
-.insights__stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--ui-space-4);
-}
-
-.insights__metadata {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ui-space-4);
-}
-
-.insights__card-hint {
-  margin: 0 0 var(--ui-space-4);
-  color: var(--ui-color-muted);
-}
-
-.insights__card-meta {
-  color: var(--ui-color-muted);
-}
-
-.insights__time-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ui-space-3);
-}
-
-.insights__time-tile {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-3);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  background: var(--ui-surface-subtle);
-}
-
+/*仅保留组件库内部穿透样式与 color-mix() 告警底色*/
 .insights__time-tile--overdue {
-  border-color: var(--ui-color-danger);
-  border-left-width: var(--ui-border-width-strong);
   background: color-mix(in srgb, var(--ui-color-danger) 8%, var(--ui-surface-subtle));
 }
 
 .insights__time-tile--deadline {
-  border-color: var(--ui-color-warning);
-  border-left-width: var(--ui-border-width-strong);
   background: color-mix(in srgb, var(--ui-color-warning) 8%, var(--ui-surface-subtle));
 }
 
@@ -601,143 +507,13 @@ onMounted(() => {
   background: color-mix(in srgb, var(--ui-color-warning) 14%, var(--ui-surface-subtle));
 }
 
-.insights__tile-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2);
-}
-
-.insights__tile-note {
-  color: var(--ui-color-muted);
-}
-
-.insights__overdue-text {
-  color: var(--ui-color-danger);
-}
-
-.insights__status-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-3);
-}
-
-.insights__status-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-}
-
-.insights__status-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-3);
-}
-
-.insights__status-count {
-  color: var(--ui-color-muted);
-}
-
 .insights__status-row :deep(.ui-progress) {
   padding: 0;
   border: 0;
   background: transparent;
 }
 
-.insights__grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ui-space-4);
-}
-
-.insights__wide {
-  grid-column: 1 / -1;
-}
-
-.insights__summary-copy {
-  margin: 0;
-  color: var(--ui-color-muted-strong);
-}
-
 .insights__storage-card :deep(.ui-descriptions-item__value) {
   overflow-wrap: anywhere;
-}
-
-.insights__plan-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-  padding: var(--ui-space-3) 0;
-  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.insights__plan-row:first-child {
-  padding-top: 0;
-}
-
-.insights__plan-row:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.insights__plan-row--overdue {
-  padding-left: var(--ui-space-3);
-  border-left: var(--ui-border-width-strong) solid var(--ui-color-danger);
-}
-
-.insights__plan-row--deadline {
-  padding-left: var(--ui-space-3);
-  border-left: var(--ui-border-width-strong) solid var(--ui-color-warning);
-}
-
-.insights__plan-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-2);
-}
-
-.insights__plan-title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  word-break: break-word;
-}
-
-.insights__plan-time {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.insights__plan-note,
-.insights__timeline-note {
-  margin: 0;
-  color: var(--ui-color-muted-strong);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-@media (max-width: 800px) {
-  .insights__metadata,
-  .insights__grid {
-    grid-template-columns: 1fr;
-  }
-
-  .insights__wide {
-    grid-column: auto;
-  }
-}
-
-@media (max-width: 640px) {
-  .insights-page {
-    padding: var(--ui-space-5) var(--ui-space-4) var(--ui-space-7);
-  }
-}
-
-@media (max-width: 520px) {
-  .insights__time-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

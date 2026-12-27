@@ -3,36 +3,52 @@
 
 import {
   MAX_PLAN_IMAGE_COUNT,
+  MAX_PLAN_NOTE_LENGTH,
   MAX_PLAN_TAG_COUNT,
   MAX_PLAN_TAG_LABEL_LENGTH,
+  MAX_PLAN_TITLE_LENGTH,
   type PersonalPlan,
   type PersonalPlanInput,
   type PlanImage,
   type PlanImageInput,
   type PlanTag,
   type PlanTagInput,
+  type PlanTask,
 } from '@/types/TodoConstant'
+import { countCodePoints, normalizeEmail } from '@/utils/account-rules'
 import {
+  clampPlanProgress,
   createPlanAssetId,
   isPlanStatus,
+  isRecord,
   isSafePlanImageSrc,
   isValidHexColor,
   normalizeHexColor,
   normalizeImageName,
   normalizeNote,
+  normalizePlanTaskInputs,
   normalizeTagLabel,
   normalizeTitle,
+  resolvePlanProgress,
   sanitizePlanImages,
   sanitizePlanTags,
+  sanitizePlanTasks,
+  sortPlansByStartAt,
+  tagKey,
 } from '@/utils/plan'
+import {
+  buildScopedStorageKey,
+  createPrefixedId,
+  isQuotaExceededError,
+  resolveDefaultStorage,
+} from '@/utils/storage'
 import { floorToFiveMinutes, isValidPlanRange } from '@/utils/time'
 import { PlanRepositoryError, type PlanRepository } from './plan-repository'
 
-//定义本地存储键前缀、版本与字段上限常量
+//定义本地存储键前缀、版本并重导字段上限常量
 export const PLANS_STORAGE_KEY_PREFIX = 'photstatt.phase1.plans.v1.'
 export const PLANS_STORAGE_VERSION = 1
-export const MAX_PLAN_TITLE_LENGTH = 200
-export const MAX_PLAN_NOTE_LENGTH = 2000
+export { MAX_PLAN_TITLE_LENGTH, MAX_PLAN_NOTE_LENGTH }
 
 //定义本地计划载荷与仓储构造配置
 interface StoredPlanPayload {
@@ -44,55 +60,27 @@ export interface LocalPlanRepositoryOptions {
   storage?: Storage
 }
 
-//判断未知值是否为普通对象
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-//将邮箱转为去空格小写格式
-function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase()
-}
-
-//按码点计算字符串真实长度
-function charLength(value: string): number {
-  return [...value].length
-}
-//用展开运算符按 Unicode 码点计数，避免 emoji 等字符被误算为 2 个长度
-
 //深拷贝计划对象防外部篡改
 function clonePlan(plan: PersonalPlan): PersonalPlan {
   return {
     ...plan,
+    groupId: plan.groupId ?? null,
+    progress: clampPlanProgress(plan.progress, 0),
+    progressManualOverride: plan.progressManualOverride === true,
+    tasks: (plan.tasks ?? []).map((task) => ({ ...task })),
     tags: plan.tags.map((tag) => ({ ...tag })),
     images: plan.images.map((image) => ({ ...image })),
   }
 }
 
-//按开始时间与创建时间升序排序
-function sortPlansByStartAt(plans: PersonalPlan[]): PersonalPlan[] {
-  return [...plans].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt)
-}
-//先浅拷贝再排序，防止原地修改入参数组引发响应式副作用
-
 //生成全局唯一的个人计划标识
 function createPlanId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID()
   }
-  return `plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  return createPrefixedId('plan', '-')
 }
 //优先使用标准 crypto.randomUUID，无该接口的旧环境自动回退时间戳加随机串
-
-//安全获取浏览器本地存储对象
-function resolveDefaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
-//捕获隐私模式或无 window 环境的异常，避免初始化阶段直接崩溃
 
 //校验并清洗存储中的单条计划数据
 function toValidPlan(value: unknown): PersonalPlan | null {
@@ -101,20 +89,21 @@ function toValidPlan(value: unknown): PersonalPlan | null {
   const id = typeof value.id === 'string' ? value.id.trim() : ''
   const title = typeof value.title === 'string' ? normalizeTitle(value.title) : ''
   const note = typeof value.note === 'string' ? normalizeNote(value.note) : ''
-  const startAt = value.startAt
-  const endAt = value.endAt
+  const rawStartAt = value.startAt
+  const rawEndAt = value.endAt
   const status = value.status
   const createdAt = value.createdAt
   const updatedAt = value.updatedAt
 
   if (
     !id ||
-    charLength(title) < 1 ||
-    charLength(title) > MAX_PLAN_TITLE_LENGTH ||
-    charLength(note) > MAX_PLAN_NOTE_LENGTH ||
-    typeof startAt !== 'number' ||
-    typeof endAt !== 'number' ||
-    !isValidPlanRange(startAt, endAt) ||
+    countCodePoints(title) < 1 ||
+    countCodePoints(title) > MAX_PLAN_TITLE_LENGTH ||
+    countCodePoints(note) > MAX_PLAN_NOTE_LENGTH ||
+    typeof rawStartAt !== 'number' ||
+    typeof rawEndAt !== 'number' ||
+    !Number.isFinite(rawStartAt) ||
+    !Number.isFinite(rawEndAt) ||
     !isPlanStatus(status) ||
     typeof createdAt !== 'number' ||
     !Number.isFinite(createdAt) ||
@@ -124,21 +113,43 @@ function toValidPlan(value: unknown): PersonalPlan | null {
     return null
   }
 
+  const startAt = floorToFiveMinutes(rawStartAt)
+  const endAt = floorToFiveMinutes(rawEndAt)
+  if (!isValidPlanRange(startAt, endAt)) {
+    return null
+  }
+
+  const groupId =
+    typeof value.groupId === 'string' && value.groupId.trim() ? value.groupId.trim() : null
+  const tasks = sanitizePlanTasks(value.tasks)
+  const progressManualOverride = value.progressManualOverride === true
+  const rawProgress =
+    typeof value.progress === 'number' && Number.isFinite(value.progress)
+      ? clampPlanProgress(value.progress, 0)
+      : status === 'completed' && tasks.length === 0
+        ? 100
+        : 0
+  const progress = resolvePlanProgress(tasks, rawProgress, progressManualOverride)
+
   return {
     id,
     title,
     note,
-    startAt: floorToFiveMinutes(startAt),
-    endAt: floorToFiveMinutes(endAt),
+    startAt,
+    endAt,
     status,
     tags: sanitizePlanTags(value.tags),
     images: sanitizePlanImages(value.images),
     source: 'personal',
+    groupId,
+    progress,
+    progressManualOverride,
+    tasks,
     createdAt,
     updatedAt,
   }
 }
-//单条损坏记录返回 null 被自动丢弃，历史无 tags/images 字段的旧记录自动补空数组兼容
+//先按 5 分钟向下取整再比对起止先后，杜绝落入同一 5 分钟桶产出零时长计划；历史缺失字段自动补默认值兼容
 
 //校验并规范化计划标签数组
 function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
@@ -154,8 +165,11 @@ function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
   const result: PlanTag[] = []
 
   for (const tag of rawTags) {
+    if (!isRecord(tag)) {
+      throw new PlanRepositoryError('VALIDATION_ERROR', '计划标签条目格式不合法')
+    }
     const label = typeof tag.label === 'string' ? normalizeTagLabel(tag.label) : ''
-    const labelLen = charLength(label)
+    const labelLen = countCodePoints(label)
     if (labelLen < 1 || labelLen > MAX_PLAN_TAG_LABEL_LENGTH) {
       throw new PlanRepositoryError(
         'VALIDATION_ERROR',
@@ -163,7 +177,7 @@ function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
       )
     }
 
-    const dedupeKey = label.toLowerCase()
+    const dedupeKey = tagKey(label)
     if (seenLabels.has(dedupeKey)) {
       throw new PlanRepositoryError('VALIDATION_ERROR', `标签「${label}」重复，请勿重复添加`)
     }
@@ -199,6 +213,9 @@ function validateAndNormalizeImages(rawImages?: PlanImageInput[]): PlanImage[] {
   const result: PlanImage[] = []
 
   for (const image of rawImages) {
+    if (!isRecord(image)) {
+      throw new PlanRepositoryError('VALIDATION_ERROR', '计划图片条目格式不合法')
+    }
     const src = typeof image.src === 'string' ? image.src.trim() : ''
     if (!isSafePlanImageSrc(src)) {
       throw new PlanRepositoryError(
@@ -232,20 +249,24 @@ interface NormalizedPlanFields {
   status: PersonalPlan['status']
   tags: PlanTag[]
   images: PlanImage[]
+  groupId: string | null
+  progress: number
+  progressManualOverride: boolean
+  tasks: PlanTask[]
 }
 
 //校验并规范化用户输入计划参数
 function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFields {
-  const title = normalizeTitle(input.title)
-  const note = normalizeNote(input.note)
+  const title = typeof input.title === 'string' ? normalizeTitle(input.title) : ''
+  const note = typeof input.note === 'string' ? normalizeNote(input.note) : ''
 
-  if (charLength(title) < 1 || charLength(title) > MAX_PLAN_TITLE_LENGTH) {
+  if (countCodePoints(title) < 1 || countCodePoints(title) > MAX_PLAN_TITLE_LENGTH) {
     throw new PlanRepositoryError(
       'VALIDATION_ERROR',
       `标题须为 1–${MAX_PLAN_TITLE_LENGTH} 个字符`,
     )
   }
-  if (charLength(note) > MAX_PLAN_NOTE_LENGTH) {
+  if (countCodePoints(note) > MAX_PLAN_NOTE_LENGTH) {
     throw new PlanRepositoryError(
       'VALIDATION_ERROR',
       `内容描述不能超过 ${MAX_PLAN_NOTE_LENGTH} 个字符`,
@@ -267,6 +288,26 @@ function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFiel
 
   const tags = validateAndNormalizeTags(input.tags)
   const images = validateAndNormalizeImages(input.images)
+  const groupId =
+    typeof input.groupId === 'string' && input.groupId.trim() ? input.groupId.trim() : null
+
+  const normalizedTasks = normalizePlanTaskInputs(input.tasks)
+  if (normalizedTasks.error) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', normalizedTasks.error)
+  }
+
+  const progressManualOverride = input.progressManualOverride === true
+  if (
+    input.progress !== undefined &&
+    (typeof input.progress !== 'number' || !Number.isFinite(input.progress))
+  ) {
+    throw new PlanRepositoryError('VALIDATION_ERROR', '计划进度必须为 0–100 的数字')
+  }
+  const progress = resolvePlanProgress(
+    normalizedTasks.tasks,
+    input.progress,
+    progressManualOverride,
+  )
 
   return {
     title,
@@ -276,6 +317,10 @@ function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFiel
     status: input.status,
     tags,
     images,
+    groupId,
+    progress,
+    progressManualOverride,
+    tasks: normalizedTasks.tasks,
   }
 }
 //先按 5 分钟向下取整再比对起止先后，确保落盘时间区间与抽屉校验口径一致
@@ -292,7 +337,7 @@ export class LocalPlanRepository implements PlanRepository {
       throw new PlanRepositoryError('VALIDATION_ERROR', '初始化个人计划仓储需要有效的用户邮箱')
     }
 
-    this.storageKey = `${PLANS_STORAGE_KEY_PREFIX}${normalizedEmail}`
+    this.storageKey = buildScopedStorageKey(PLANS_STORAGE_KEY_PREFIX, normalizedEmail)
     this.storageOverride = options.storage
   }
   //不同邮箱对应不同 storageKey，实现同一浏览器内的多账号计划隔离
@@ -357,7 +402,13 @@ export class LocalPlanRepository implements PlanRepository {
 
     try {
       storage.setItem(this.storageKey, JSON.stringify(payload))
-    } catch {
+    } catch (error: unknown) {
+      if (isQuotaExceededError(error)) {
+        throw new PlanRepositoryError(
+          'STORAGE_QUOTA_EXCEEDED',
+          '浏览器本地存储空间已满，请删除部分计划附图或改用外链后重试',
+        )
+      }
       throw new PlanRepositoryError(
         'STORAGE_UNAVAILABLE',
         '无法保存个人计划，请检查浏览器存储权限或可用空间',
@@ -365,15 +416,14 @@ export class LocalPlanRepository implements PlanRepository {
     }
   }
 
-  //列出当前邮箱全部个人计划快照
+  //列出当前邮箱全部个人计划快照（readPlans 已返回全新隔离对象，无需二次深拷贝）
   async list(): Promise<PersonalPlan[]> {
-    return this.readPlans().map(clonePlan)
+    return this.readPlans()
   }
 
   //按唯一标识查找单条个人计划
   async get(id: string): Promise<PersonalPlan | null> {
-    const found = this.readPlans().find((plan) => plan.id === id)
-    return found ? clonePlan(found) : null
+    return this.readPlans().find((plan) => plan.id === id) ?? null
   }
 
   //校验并新建一条个人计划
@@ -411,6 +461,13 @@ export class LocalPlanRepository implements PlanRepository {
       status: patch.status !== undefined ? patch.status : current.status,
       tags: patch.tags !== undefined ? patch.tags : current.tags,
       images: patch.images !== undefined ? patch.images : current.images,
+      groupId: patch.groupId !== undefined ? patch.groupId : (current.groupId ?? null),
+      progress: patch.progress !== undefined ? patch.progress : current.progress,
+      progressManualOverride:
+        patch.progressManualOverride !== undefined
+          ? patch.progressManualOverride
+          : current.progressManualOverride,
+      tasks: patch.tasks !== undefined ? patch.tasks : current.tasks,
     })
 
     const updated: PersonalPlan = {
@@ -437,5 +494,32 @@ export class LocalPlanRepository implements PlanRepository {
     }
 
     this.writePlans(nextPlans)
+  }
+
+  //删除计划组时把该组下所有计划移至“未分组”（groupId 置 null），不删除计划本身
+  async clearGroupReferences(groupId: string): Promise<PersonalPlan[]> {
+    const normalizedGroupId = groupId.trim()
+    const plans = this.readPlans()
+    if (!normalizedGroupId) {
+      return plans
+    }
+
+    let changed = false
+    const now = Date.now()
+    const nextPlans = plans.map((plan) => {
+      if (plan.groupId !== normalizedGroupId) return plan
+      changed = true
+      return {
+        ...plan,
+        groupId: null,
+        updatedAt: now,
+      }
+    })
+
+    if (changed) {
+      this.writePlans(nextPlans)
+    }
+
+    return nextPlans
   }
 }

@@ -244,7 +244,7 @@ describe('docs.vue', () => {
     expect(wrapper.find('.doc-reader').exists()).toBe(true)
     expect(wrapper.find('.doc-reader__title').text()).toContain('按关键词与日期查找计划')
     expect(wrapper.find('.doc-reader__markdown h2').text()).toBe('筛选技巧')
-    expect(wrapper.find('.doc-reader__markdown h2').attributes('id')).toBe('筛选技巧')
+    expect(wrapper.find('.doc-reader__markdown h2').attributes('id')).toBe('doc-heading-筛选技巧')
     expect(wrapper.find('.docs-workspace--with-toc').exists()).toBe(true)
     expect(wrapper.find('.docs-toc').exists()).toBe(true)
     expect(wrapper.find('.docs-toc__title').text()).toBe('本页面索引')
@@ -330,6 +330,71 @@ describe('docs.vue', () => {
     await img.trigger('error')
     expect(wrapper.find('.doc-cover__image').exists()).toBe(false)
     expect(wrapper.find('.doc-cover__art').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('prevents list/breadcrumb flash during checkingAccess and isolates slug check errors from other docs', async () => {
+    let rejectCheck!: (error: unknown) => void
+    let shouldFailHidden = true
+
+    const asyncCheckRepo: DocsRepository = {
+      listCategories: async () => [
+        { id: 'getting_started', label: '快速上手', description: '入门说明', order: 1 },
+      ],
+      listArticles: async () => [
+        {
+          slug: 'public-guide',
+          title: '公开文档',
+          categoryId: 'getting_started',
+          publishedAt: '2026-12-06',
+          visibility: 'all',
+          coverVariant: 'blueprint',
+          content: '## 公开内容\n\n正常可读。',
+        },
+      ],
+      getArticleBySlug: async (slug) => {
+        if (slug === 'restricted-doc') {
+          return new Promise((_, reject) => {
+            rejectCheck = reject
+          })
+        }
+        if (slug === 'missing-doc') {
+          throw new DocsRepositoryError('NOT_FOUND', '未找到文档')
+        }
+        if (slug === 'broken-doc' && shouldFailHidden) {
+          throw new DocsRepositoryError('LOAD_FAILED', '权限服务暂不可用')
+        }
+        return null
+      },
+    }
+
+    const { wrapper, router } = await mountDocsPage('/docs', asyncCheckRepo)
+    expect(wrapper.findAll('.doc-card')).toHaveLength(1)
+
+    //从列表切到隐藏文档：校验未返回前既不应渲染列表卡片，也不应闪现“文档不存在”面包屑
+    await router.push('/docs/restricted-doc')
+    expect(wrapper.findAll('.doc-card')).toHaveLength(0)
+    expect(wrapper.find('.docs-topbar').text()).not.toContain('文档不存在')
+
+    rejectCheck(new DocsRepositoryError('FORBIDDEN', '仅管理员可查'))
+    await flushPromises()
+    expect(wrapper.find('.docs-access-denied').exists()).toBe(true)
+
+    //仓储抛 NOT_FOUND 应保留 404，而非进入错误重试卡片
+    await router.push('/docs/missing-doc')
+    await flushPromises()
+    expect(wrapper.find('.docs-not-found').exists()).toBe(true)
+
+    //单篇探查抛 LOAD_FAILED 进入错误态，但切到正常公开文档后错误态必须清除
+    await router.push('/docs/broken-doc')
+    await flushPromises()
+    expect(wrapper.text()).toContain('权限服务暂不可用')
+
+    shouldFailHidden = false
+    await router.push('/docs/public-guide')
+    await flushPromises()
+    expect(wrapper.find('.doc-reader').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('权限服务暂不可用')
     wrapper.unmount()
   })
 })

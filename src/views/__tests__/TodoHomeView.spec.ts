@@ -4,11 +4,14 @@
 import { defineComponent, h } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
-import { UiConfigProvider, UiMessageProvider } from 'photstatt-ui'
+import { UiConfigProvider, UiDialogProvider, UiMessageProvider } from 'photstatt-ui'
 import { UiDatePicker } from 'photstatt-ui/date-picker'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { LocalPlanGroupRepository } from '@/repositories/local-plan-group-repository'
 import { LocalPlanRepository } from '@/repositories/local-plan-repository'
+import PersonalGanttView from '@/components/todo/PersonalGanttView.vue'
+import type { AssignedProjectPlan } from '@/types/TodoConstant'
 import { writeSession } from '@/utils/session'
 import TodoHomeView from '../TodoHomeView.vue'
 
@@ -32,7 +35,9 @@ async function mountTodoHomeView() {
     setup() {
       return () =>
         h(UiConfigProvider, { theme: 'light', locale: 'zh-CN' }, () =>
-          h(UiMessageProvider, null, () => h(TodoHomeView)),
+          h(UiDialogProvider, null, () =>
+            h(UiMessageProvider, null, () => h(TodoHomeView)),
+          ),
         )
     },
   })
@@ -213,16 +218,205 @@ describe('TodoHomeView search and date filter', () => {
     expect(wrapper.findAll('.todo-item')).toHaveLength(1)
     expect(wrapper.find('.todo-item__title').text()).toBe('处理临时审批')
 
-    //点击缩略图打开大图预览弹窗
+    //点击缩略图打开 UiImagePreview 大图预览
     const thumbBtn = wrapper.find('.todo-item__thumb-btn')
     expect(thumbBtn.exists()).toBe(true)
     await thumbBtn.trigger('click')
     await flushPromises()
 
-    const previewImg = wrapper.find('.preview-stage__img')
+    const previewImg = wrapper.find('.ui-image-preview__img')
     expect(previewImg.exists()).toBe(true)
     expect(previewImg.attributes('src')).toBe('https://example.com/approval.png')
 
     wrapper.unmount()
+  })
+
+  it('confirms and removes a plan through useDialog without manual modal state', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal ??= function showModal() {
+        this.setAttribute('open', '')
+      }
+      HTMLDialogElement.prototype.close ??= function close() {
+        this.removeAttribute('open')
+      }
+    }
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '待删除的临时计划',
+      note: '',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'not_started',
+    })
+
+    const wrapper = await mountTodoHomeView()
+    expect(wrapper.findAll('.todo-item')).toHaveLength(1)
+
+    const deleteBtn = wrapper.findAll('button').find((btn) => btn.text().trim() === '删除')
+    expect(deleteBtn).toBeDefined()
+    await deleteBtn!.trigger('click')
+    await flushPromises()
+
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === '确认删除',
+    )
+    expect(confirmBtn).toBeDefined()
+    confirmBtn!.click()
+    await flushPromises()
+
+    expect(wrapper.findAll('.todo-item')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('automatically transitions a plan from deadline-soon to overdue as time passes', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    vi.setSystemTime(localTime(2026, 6, 15, 11, 59))
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '即将跨过截止时间',
+      note: '测试定时刷新紧急度',
+      startAt: localTime(2026, 6, 15, 10, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'in_progress',
+    })
+
+    const wrapper = await mountTodoHomeView()
+    expect(wrapper.find('.todo-item--deadline').exists()).toBe(true)
+    expect(wrapper.find('.todo-item--overdue').exists()).toBe(false)
+
+    //推进 2 分钟越过 12:00 截止时间，无需手动刷新页面即转为已逾期
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    await flushPromises()
+
+    expect(wrapper.find('.todo-item--overdue').exists()).toBe(true)
+    expect(wrapper.find('.ui-card--overdue').exists()).toBe(true)
+    expect(wrapper.text()).toContain('已逾期')
+
+    wrapper.unmount()
+  })
+
+  it('displays admin visibility notice, plan group buckets, task progress, and switches between list/calendar/gantt views', async () => {
+    const groupRepo = new LocalPlanGroupRepository(email)
+    const dailyGroup = await groupRepo.create({ name: '日常计划' })
+
+    const planRepo = new LocalPlanRepository(email)
+    await planRepo.create({
+      title: '编写周报',
+      note: '同步本周进展',
+      startAt: localTime(2026, 6, 15, 9, 0),
+      endAt: localTime(2026, 6, 15, 11, 0),
+      status: 'in_progress',
+      groupId: dailyGroup.id,
+      tasks: [
+        { title: '整理数据', status: 'completed' },
+        { title: '核对排期', status: 'todo' },
+      ],
+    })
+    await planRepo.create({
+      title: '临时沟通',
+      note: '',
+      startAt: localTime(2026, 6, 15, 10, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'not_started',
+      groupId: null,
+    })
+
+    const wrapper = await mountTodoHomeView()
+
+    //PRD 5.3 强制要求：明确提示系统管理员可查看个人计划
+    expect(wrapper.text()).toContain('系统管理员可查看你的个人计划')
+    expect(wrapper.find('.todo-group-bar').exists()).toBe(true)
+    expect(wrapper.text()).toContain('日常计划')
+    expect(wrapper.text()).toContain('未分组')
+    expect(wrapper.text()).toContain('个人自建')
+    expect(wrapper.text()).toContain('进度 50%')
+    expect(wrapper.text()).toContain('任务 1/2')
+
+    //切到工作日历视图
+    const calendarRadio = wrapper
+      .findAll('.todo-view-switcher [role="radio"]')
+      .find((node) => node.text().trim() === '工作日历')
+    expect(calendarRadio).toBeDefined()
+    await calendarRadio!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.personal-calendar').exists()).toBe(true)
+
+    //切到个人甘特图视图并校验时段冲突提示
+    const ganttRadio = wrapper
+      .findAll('.todo-view-switcher [role="radio"]')
+      .find((node) => node.text().trim() === '甘特图')
+    expect(ganttRadio).toBeDefined()
+    await ganttRadio!.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.personal-gantt').exists()).toBe(true)
+    expect(wrapper.text()).toContain('检测到 2 条时段重叠计划')
+
+    wrapper.unmount()
+  })
+
+  it('blocks dragging project plans in PersonalGanttView and emits project-drag-blocked', async () => {
+    const projectPlan: AssignedProjectPlan = {
+      id: 'proj-plan-1',
+      title: '服务端接口联调',
+      note: '由项目管理员排期',
+      startAt: localTime(2026, 6, 15, 9, 0),
+      endAt: localTime(2026, 6, 15, 13, 0),
+      status: 'in_progress',
+      tags: [],
+      images: [],
+      source: 'project',
+      projectId: 'proj-1',
+      projectName: 'ConsiliumOus',
+      subProjectId: 'sub-be',
+      subProjectName: '后端 1',
+      projectArchived: false,
+      progress: 30,
+      progressManualOverride: false,
+      tasks: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+
+    const ganttWrapper = mount(PersonalGanttView, {
+      props: {
+        buckets: [
+          {
+            id: '__project__:proj-1:sub-be',
+            kind: 'project',
+            label: 'ConsiliumOus / 后端 1',
+            subtitle: '项目计划组 · 只读聚合',
+            readOnly: true,
+            plans: [projectPlan],
+          },
+        ],
+        collapsedGroupIds: new Set<string>(),
+        now: localTime(2026, 6, 15, 10, 0),
+      },
+    })
+
+    const bar = ganttWrapper.find('.gantt-bar')
+    expect(bar.exists()).toBe(true)
+
+    //单纯点击项目计划条应打开详情而不误弹“禁止拖动”警告
+    await bar.trigger('pointerdown', { button: 0, clientX: 100 })
+    window.dispatchEvent(new Event('pointerup'))
+    await bar.trigger('click')
+    expect(ganttWrapper.emitted('project-drag-blocked')).toBeUndefined()
+    expect(ganttWrapper.emitted('select-plan')).toHaveLength(1)
+
+    //横向拖动 >= 4px 时拦截并触发 project-drag-blocked，且抑制随后的 click 避免误弹抽屉
+    await bar.trigger('pointerdown', { button: 0, clientX: 100 })
+    const moveEvent = new Event('pointermove') as PointerEvent
+    Object.defineProperty(moveEvent, 'clientX', { value: 112 })
+    window.dispatchEvent(moveEvent)
+    window.dispatchEvent(new Event('pointerup'))
+    await bar.trigger('click')
+    expect(ganttWrapper.emitted('project-drag-blocked')).toHaveLength(1)
+    expect(ganttWrapper.emitted('select-plan')).toHaveLength(1)
+    expect(ganttWrapper.emitted('reschedule-plan')).toBeUndefined()
+    ganttWrapper.unmount()
   })
 })

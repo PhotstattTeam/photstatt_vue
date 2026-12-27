@@ -2,9 +2,10 @@
 //帮助文档中心：目录、列表、阅读与权限校验
 //二期接入后端文档接口时仅替换默认仓储。
 
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
+  UiBackTop,
   UiBreadcrumb,
   UiButton,
   UiEmpty,
@@ -30,6 +31,7 @@ import {
   filterDocArticlesByCategory,
   getAdjacentDocArticles,
   isDocCategoryId,
+  sortDocArticles,
 } from '@/utils/docs'
 import { renderMarkdownWithToc, type RenderedMarkdownResult } from '@/utils/markdown'
 
@@ -55,17 +57,27 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 
-//维护文档分类、文章列表与访问校验状态
-const categories = ref<DocCategory[]>([])
-const articles = ref<DocArticle[]>([])
+//维护文档分类、已排序文章列表与访问校验状态（大段 Markdown 内容采用 shallowRef）
+const categories = shallowRef<DocCategory[]>([])
+const articles = shallowRef<DocArticle[]>([])
+const fallbackArticle = shallowRef<DocArticle | null>(null)
+const docTocRef = ref<InstanceType<typeof DocToc> | null>(null)
 const loading = ref(true)
-const loadError = ref('')
+const listLoadError = ref('')
+const slugCheckError = ref('')
 const accessDenied = ref(false)
 const accessDeniedMessage = ref('')
 const checkingAccess = ref(false)
 const expandedCategories = ref<DocCategoryId[]>([])
+const isWideViewport = ref(true)
+let loadSeq = 0
 let accessCheckSeq = 0
-//accessCheckSeq 用于作废过期的异步权限探查，避免切页后状态错乱
+let skipNextScrollReset = false
+let pendingHashScroll = false
+let tocMediaQuery: MediaQueryList | null = null
+//loadSeq 与 accessCheckSeq 分别作废过期的列表加载与权限探查，避免切页或切角色后状态错乱
+
+const activeError = computed(() => listLoadError.value || slugCheckError.value)
 
 //解析路由文章标识与分类
 const activeSlug = computed(() =>
@@ -86,10 +98,12 @@ const categoryMap = computed<Record<string, DocCategory>>(() => {
   return map
 })
 
-//计算当前打开的文档实体、预渲染结果与相邻篇信息
+//计算当前打开的文档实体（优先匹配已加载列表，次选按 slug 单独拉取的回退文章）
 const activeArticle = computed<DocArticle | null>(() => {
   if (!activeSlug.value) return null
-  return articles.value.find((item) => item.slug === activeSlug.value) ?? null
+  const inList = articles.value.find((item) => item.slug === activeSlug.value)
+  if (inList) return inList
+  return fallbackArticle.value?.slug === activeSlug.value ? fallbackArticle.value : null
 })
 
 const renderedArticle = computed<RenderedMarkdownResult>(() => {
@@ -105,20 +119,20 @@ const renderedArticle = computed<RenderedMarkdownResult>(() => {
 const showToc = computed(
   () =>
     !loading.value &&
-    !loadError.value &&
+    !activeError.value &&
     Boolean(activeSlug.value && activeArticle.value) &&
     renderedArticle.value.headings.length > 0,
 )
 
 const adjacentArticles = computed(() =>
   activeArticle.value
-    ? getAdjacentDocArticles(articles.value, activeArticle.value.slug)
+    ? getAdjacentDocArticles(articles.value, activeArticle.value.slug, { alreadySorted: true })
     : { prev: null, next: null },
 )
 
-//派生当前展示的文档卡片列表与头部文案
+//派生当前展示的文档卡片列表与头部文案（articles 已在 loadDocs 中一次性排好序）
 const visibleArticles = computed(() =>
-  filterDocArticlesByCategory(articles.value, activeCategoryId.value),
+  filterDocArticlesByCategory(articles.value, activeCategoryId.value, { alreadySorted: true }),
 )
 
 const activeCategory = computed<DocCategory | null>(() =>
@@ -153,7 +167,7 @@ const breadcrumbItems = computed<BreadcrumbItemOption[]>(() => {
     return items
   }
 
-  if (activeSlug.value && !loading.value) {
+  if (activeSlug.value && !loading.value && !checkingAccess.value) {
     items.push({
       key: accessDenied.value ? 'access-denied' : 'not-found',
       label: accessDenied.value ? '暂无访问权限' : '文档不存在',
@@ -178,40 +192,59 @@ function ensureCategoryExpanded(categoryId: DocCategoryId): void {
   }
 }
 
-//核验未命中可见列表的 slug 是无权访问还是不存在
+//核验未命中可见列表的 slug 是无权访问、不存在、单独直达还是探查出错
 async function verifyHiddenSlugAccess(): Promise<void> {
   const seq = ++accessCheckSeq
   accessDenied.value = false
   accessDeniedMessage.value = ''
+  slugCheckError.value = ''
 
-  if (!activeSlug.value || activeArticle.value || loadError.value) {
+  if (!activeSlug.value || activeArticle.value || listLoadError.value) {
     checkingAccess.value = false
     return
   }
 
   checkingAccess.value = true
   try {
-    await props.repository.getArticleBySlug(activeSlug.value, {
+    const resolved = await props.repository.getArticleBySlug(activeSlug.value, {
       role: authStore.systemRole,
     })
+    if (seq !== accessCheckSeq) return
+    if (resolved) {
+      fallbackArticle.value = resolved
+      ensureCategoryExpanded(resolved.categoryId)
+    }
   } catch (error) {
     if (seq !== accessCheckSeq) return
     if (error instanceof DocsRepositoryError && error.code === 'FORBIDDEN') {
       accessDenied.value = true
       accessDeniedMessage.value = error.message.trim()
+      return
     }
+    if (error instanceof DocsRepositoryError && error.code === 'NOT_FOUND') {
+      return
+    }
+    slugCheckError.value =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : '校验文档访问权限失败，请稍后重试X_X'
   } finally {
     if (seq === accessCheckSeq) {
       checkingAccess.value = false
     }
   }
 }
-//优先展示仓储返回的具体拒绝原因，空串时回退页面默认文案
+//优先展示仓储返回的具体拒绝原因；NOT_FOUND 保留 404，仅 LOAD_FAILED/未知异常写入 slugCheckError
 
 //从文档仓储按当前用户角色加载分类与可见文章
 async function loadDocs(): Promise<void> {
+  const seq = ++loadSeq
+  accessCheckSeq += 1
+  checkingAccess.value = false
+  fallbackArticle.value = null
   loading.value = true
-  loadError.value = ''
+  listLoadError.value = ''
+  slugCheckError.value = ''
   accessDenied.value = false
   accessDeniedMessage.value = ''
   try {
@@ -219,8 +252,9 @@ async function loadDocs(): Promise<void> {
       props.repository.listCategories(),
       props.repository.listArticles({ role: authStore.systemRole }),
     ])
+    if (seq !== loadSeq) return
     categories.value = nextCategories
-    articles.value = nextArticles
+    articles.value = sortDocArticles(nextArticles)
 
     if (activeArticle.value) {
       ensureCategoryExpanded(activeArticle.value.categoryId)
@@ -229,13 +263,20 @@ async function loadDocs(): Promise<void> {
     }
 
     await verifyHiddenSlugAccess()
+    if (seq !== loadSeq) return
+    if (route.hash && activeArticle.value) {
+      void syncDocsScrollPosition()
+    }
   } catch (error) {
-    loadError.value =
+    if (seq !== loadSeq) return
+    listLoadError.value =
       error instanceof Error && error.message.trim()
         ? error.message.trim()
         : '加载帮助文档失败，请稍后重试X_X'
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -273,15 +314,82 @@ function handleBackToList(): void {
   void router.push('/docs')
 }
 
-//随路由变化自动展开目录并复核访问权限
-watch([activeArticle, activeCategoryId, activeSlug], ([article, categoryId]) => {
-  if (article) {
-    ensureCategoryExpanded(article.categoryId)
-  } else if (categoryId) {
-    ensureCategoryExpanded(categoryId)
+function handlePopState(): void {
+  skipNextScrollReset = true
+}
+
+function handleTocMediaChange(event: MediaQueryListEvent): void {
+  isWideViewport.value = event.matches
+}
+
+function scrollToRouteHash(): boolean {
+  const rawHash = route.hash
+  if (!rawHash || !rawHash.startsWith('#') || rawHash.length <= 1) return false
+  try {
+    const targetId = decodeURIComponent(rawHash.slice(1))
+    const el = document.getElementById(targetId)
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'auto', block: 'start' })
+      return true
+    }
+  } catch {
+    //非法编码的 hash 忽略并回退顶部
   }
-  void verifyHiddenSlugAccess()
-})
+  return false
+}
+
+async function syncDocsScrollPosition(): Promise<void> {
+  if (typeof window === 'undefined') return
+  if (skipNextScrollReset) {
+    skipNextScrollReset = false
+    return
+  }
+
+  pendingHashScroll = false
+  const hasHash = Boolean(route.hash && route.hash.startsWith('#') && route.hash.length > 1)
+  if (hasHash) {
+    await nextTick()
+    if (scrollToRouteHash()) return
+    //若正处于 Transition mode="out-in" 旧面板退场期间，先记下标记待 @after-enter 新文章挂载后补滚
+    pendingHashScroll = true
+    return
+  }
+
+  if (typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }
+}
+
+function handlePaneAfterEnter(): void {
+  if (pendingHashScroll) {
+    pendingHashScroll = false
+    if (!scrollToRouteHash() && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    }
+  }
+  docTocRef.value?.refresh()
+}
+
+//随路由变化自动展开目录、复位滚动并复核访问权限（列表初次加载期间由 loadDocs 统一触发）
+watch(
+  [activeArticle, activeCategoryId, activeSlug, () => route.hash],
+  ([article, categoryId, nextSlug, nextHash], [, prevCategoryId, prevSlug, prevHash]) => {
+    slugCheckError.value = ''
+    if (nextSlug !== prevSlug) {
+      fallbackArticle.value = null
+    }
+    if (article) {
+      ensureCategoryExpanded(article.categoryId)
+    } else if (categoryId) {
+      ensureCategoryExpanded(categoryId)
+    }
+    if (nextSlug !== prevSlug || categoryId !== prevCategoryId || nextHash !== prevHash) {
+      void syncDocsScrollPosition()
+    }
+    if (loading.value) return
+    void verifyHiddenSlugAccess()
+  },
+)
 
 //系统角色切换时重新拉取可见文档列表
 watch(
@@ -291,44 +399,78 @@ watch(
   },
 )
 
-//挂载后拉取文档列表
+//挂载后拉取文档列表、监听宽屏断点与浏览器前进后退
 onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('popstate', handlePopState)
+    if (typeof window.matchMedia === 'function') {
+      tocMediaQuery = window.matchMedia('(min-width: 1121px)')
+      isWideViewport.value = tocMediaQuery.matches
+      tocMediaQuery.addEventListener?.('change', handleTocMediaChange)
+    }
+  }
   void loadDocs()
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('popstate', handlePopState)
+  }
+  tocMediaQuery?.removeEventListener?.('change', handleTocMediaChange)
+  tocMediaQuery = null
 })
 </script>
 
 <template>
-  <UiPage class="docs-page-root">
-    <div class="docs-page" :class="{ 'docs-page--with-toc': showToc }">
-      <header class="docs-topbar">
-        <div class="docs-topbar__left">
+  <UiPage class="m-0! max-w-none! p-0!">
+    <div
+      class="mx-auto flex w-full flex-col gap-5 px-5 pt-5 pb-8 max-[768px]:px-4 max-[768px]:pt-4 max-[768px]:pb-7"
+      :class="showToc ? 'max-w-[90rem]' : 'max-w-[76rem]'"
+    >
+      <header
+        class="docs-topbar sticky top-0 z-[var(--ui-z-header)] flex flex-wrap items-center justify-between gap-x-4 gap-y-3 rounded-ui border border-line px-4 py-3 backdrop-blur-[8px] max-[768px]:static"
+      >
+        <div class="min-w-0 flex-[1_1_16rem]">
           <UiBreadcrumb :items="breadcrumbItems" separator=">">
             <template #item="{ item, last }">
               <RouterLink
                 v-if="!last && item.href"
                 :to="item.href"
-                class="docs-breadcrumb__link ui-type-support"
+                class="ui-type-support text-muted-strong! no-underline transition-colors duration-120 hover:text-accent! hover:underline focus-visible:text-accent! focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
               >
                 {{ item.label }}
               </RouterLink>
-              <span v-else class="docs-breadcrumb__current ui-type-support">
+              <span v-else class="ui-type-support font-semibold text-ink!">
                 {{ item.label }}
               </span>
             </template>
           </UiBreadcrumb>
         </div>
 
-        <div class="docs-topbar__right">
-          <RouterLink to="/" class="docs-topbar__back ui-type-support"> 返回应用 </RouterLink>
+        <div class="flex flex-wrap items-center gap-3">
+          <RouterLink
+            to="/"
+            class="ui-type-support inline-flex items-center border border-line bg-subtle px-3 py-1 text-accent! no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          >
+            返回应用
+          </RouterLink>
           <ThemeSwitcher />
           <AccountMenu compact />
         </div>
       </header>
 
-      <div class="docs-workspace" :class="{ 'docs-workspace--with-toc': showToc }">
+      <div
+        class="grid items-start gap-6 max-[960px]:grid-cols-[14.5rem_minmax(0,1fr)] max-[960px]:gap-4 max-[768px]:grid-cols-1 max-[768px]:gap-4"
+        :class="
+          showToc
+            ? 'docs-workspace--with-toc grid-cols-[16rem_minmax(0,1fr)_15.5rem] max-[1120px]:grid-cols-[16rem_minmax(0,1fr)]'
+            : 'grid-cols-[16.5rem_minmax(0,1fr)]'
+        "
+      >
         <DocSidebar
           :categories="categories"
           :articles="articles"
+          articles-sorted
           :active-category-id="activeCategoryId"
           :active-slug="activeSlug"
           :expanded-categories="expandedCategories"
@@ -336,14 +478,14 @@ onMounted(() => {
           @select-category="handleSelectCategory"
         />
 
-        <section class="docs-content" aria-label="帮助文档内容区">
-          <UiSpin :show="loading">
-            <div v-if="loadError" class="docs-error-panel">
+        <section class="min-w-0" aria-label="帮助文档内容区">
+          <UiSpin :show="loading || checkingAccess">
+            <div v-if="activeError" class="bg-paper">
               <StateCharacterCard
                 state="internal_server_error"
                 eyebrow="LOAD ERROR"
                 title="文档加载失败QAQ"
-                :description="loadError"
+                :description="activeError"
               >
                 <template #actions>
                   <UiButton attr-type="button" type="primary" @click="loadDocs">
@@ -353,22 +495,29 @@ onMounted(() => {
               </StateCharacterCard>
             </div>
 
-            <Transition v-else name="docs-pane" mode="out-in">
+            <Transition v-else name="docs-pane" mode="out-in" @after-enter="handlePaneAfterEnter">
               <div v-if="activeSlug && activeArticle" :key="`doc-${activeArticle.slug}`">
                 <DocArticleReader
                   :article="activeArticle"
                   :category-label="getCategoryLabel(activeArticle.categoryId)"
                   :adjacent="adjacentArticles"
                   :rendered-html="renderedArticle.html"
-                  :assets="props.assets"
+                  trusted-html
                   @back="handleBackToList"
                 />
               </div>
 
               <div
-                v-else-if="activeSlug && !loading && !checkingAccess && accessDenied"
+                v-else-if="activeSlug && (loading || checkingAccess)"
+                key="doc-loading-placeholder"
+                class="min-h-60"
+                aria-busy="true"
+              />
+
+              <div
+                v-else-if="activeSlug && accessDenied"
                 key="doc-access-denied"
-                class="docs-access-denied"
+                class="docs-access-denied bg-paper"
               >
                 <StateCharacterCard
                   state="illegal_action"
@@ -388,9 +537,9 @@ onMounted(() => {
               </div>
 
               <div
-                v-else-if="activeSlug && !loading && !checkingAccess"
+                v-else-if="activeSlug"
                 key="doc-not-found"
-                class="docs-not-found"
+                class="docs-not-found bg-paper"
               >
                 <StateCharacterCard
                   state="not_found"
@@ -406,26 +555,31 @@ onMounted(() => {
                 </StateCharacterCard>
               </div>
 
-              <div v-else :key="`list-${activeCategoryId ?? 'all'}`" class="docs-list-view">
-                <header class="docs-list-header">
-                  <div class="docs-list-header__intro">
-                    <UiText level="meta" tag="p" class="docs-list-header__eyebrow">
+              <div v-else :key="`list-${activeCategoryId ?? 'all'}`" class="flex flex-col gap-5">
+                <header
+                  class="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4"
+                >
+                  <div class="flex min-w-0 flex-col gap-2">
+                    <UiText level="meta" tag="p" class="m-0 text-accent!">
                       PHOTSTATT / DOCUMENTATION
                     </UiText>
-                    <UiTitle level="page" tag="h1" class="docs-list-header__title">
+                    <UiTitle level="page" tag="h1" class="m-0">
                       {{ listHeading }}
                     </UiTitle>
-                    <UiText level="support" tag="p" class="docs-list-header__desc">
+                    <UiText level="support" tag="p" class="m-0 text-muted!">
                       {{ listDescription }}
                     </UiText>
                   </div>
 
-                  <UiText level="meta" tag="p" class="docs-list-header__count">
+                  <UiText level="meta" tag="p" class="m-0 text-muted!">
                     共 {{ visibleArticles.length }} 篇文档
                   </UiText>
                 </header>
 
-                <div v-if="visibleArticles.length > 0" class="docs-card-grid">
+                <div
+                  v-if="visibleArticles.length > 0"
+                  class="grid grid-cols-[repeat(auto-fill,minmax(17.5rem,1fr))] gap-5 max-[768px]:grid-cols-1"
+                >
                   <DocCard
                     v-for="article in visibleArticles"
                     :key="article.slug"
@@ -434,7 +588,10 @@ onMounted(() => {
                   />
                 </div>
 
-                <div v-else class="docs-empty-panel">
+                <div
+                  v-else
+                  class="docs-empty-panel rounded-ui border border-line bg-paper px-4 py-7"
+                >
                   <UiEmpty
                     :description="
                       activeCategoryId ? '当前分类下暂无可查阅的文档' : '当前暂无可查阅的帮助文档'
@@ -452,172 +609,21 @@ onMounted(() => {
           </UiSpin>
         </section>
 
-        <DocToc v-if="showToc" :headings="renderedArticle.headings" />
+        <DocToc
+          v-if="showToc && isWideViewport"
+          ref="docTocRef"
+          :headings="renderedArticle.headings"
+        />
       </div>
+      <UiBackTop label="返回顶部" />
     </div>
   </UiPage>
 </template>
 
 <style scoped>
-.docs-page-root {
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
-.docs-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-5);
-  width: min(76rem, 100%);
-  margin: 0 auto;
-  padding: var(--ui-space-5) var(--ui-space-5) var(--ui-space-8);
-}
-
-.docs-page--with-toc {
-  width: min(90rem, 100%);
-}
-
+/*仅保留半透明顶栏背景、切页过渡与窄屏隐藏目录穿透规则*/
 .docs-topbar {
-  position: sticky;
-  top: 0;
-  z-index: var(--ui-z-header);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-3) var(--ui-space-4);
-  padding: var(--ui-space-3) var(--ui-space-4);
   background: color-mix(in srgb, var(--ui-surface-canvas) 92%, transparent);
-  backdrop-filter: blur(8px);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-}
-
-.docs-topbar__left {
-  min-width: 0;
-  flex: 1 1 16rem;
-}
-
-.docs-breadcrumb__link {
-  color: var(--ui-color-muted-strong);
-  text-decoration: none;
-  transition: color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.docs-breadcrumb__link:hover,
-.docs-breadcrumb__link:focus-visible {
-  color: var(--ui-color-accent);
-  text-decoration: underline;
-}
-
-.docs-breadcrumb__current {
-  color: var(--ui-color-text-on-light);
-  font-weight: 600;
-}
-
-.docs-topbar__right {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-3);
-}
-
-.docs-topbar__back {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--ui-space-1) var(--ui-space-3);
-  color: var(--ui-color-accent);
-  text-decoration: none;
-  background: var(--ui-surface-subtle);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  transition:
-    border-color var(--ui-motion-fast) var(--ui-ease-standard),
-    background-color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.docs-topbar__back:hover,
-.docs-topbar__back:focus-visible {
-  border-color: var(--ui-color-accent);
-  background: var(--ui-surface-hover);
-}
-
-.docs-topbar__back:focus-visible,
-.docs-breadcrumb__link:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.docs-workspace {
-  display: grid;
-  grid-template-columns: 16.5rem minmax(0, 1fr);
-  gap: var(--ui-space-6);
-  align-items: start;
-}
-
-.docs-workspace--with-toc {
-  grid-template-columns: 16rem minmax(0, 1fr) 15.5rem;
-}
-
-.docs-content {
-  min-width: 0;
-}
-
-.docs-list-view {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-5);
-}
-
-.docs-list-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--ui-space-3);
-  padding-bottom: var(--ui-space-4);
-  border-bottom: var(--ui-border-width) solid var(--ui-color-line);
-}
-
-.docs-list-header__intro {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  min-width: 0;
-}
-
-.docs-list-header__eyebrow {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.docs-list-header__title {
-  margin: 0;
-}
-
-.docs-list-header__desc,
-.docs-list-header__count {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.docs-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
-  gap: var(--ui-space-5);
-}
-
-.docs-empty-panel {
-  padding: var(--ui-space-7) var(--ui-space-4);
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-}
-
-.docs-not-found,
-.docs-access-denied,
-.docs-error-panel {
-  background: var(--ui-color-paper);
 }
 
 .docs-pane-enter-active,
@@ -638,40 +644,8 @@ onMounted(() => {
 }
 
 @media (max-width: 1120px) {
-  .docs-workspace--with-toc {
-    grid-template-columns: 16rem minmax(0, 1fr);
-  }
-
   .docs-workspace--with-toc :deep(.docs-toc) {
     display: none;
-  }
-}
-
-@media (max-width: 960px) {
-  .docs-workspace,
-  .docs-workspace--with-toc {
-    grid-template-columns: 14.5rem minmax(0, 1fr);
-    gap: var(--ui-space-4);
-  }
-}
-
-@media (max-width: 768px) {
-  .docs-page {
-    padding: var(--ui-space-4) var(--ui-space-4) var(--ui-space-7);
-  }
-
-  .docs-topbar {
-    position: static;
-  }
-
-  .docs-workspace,
-  .docs-workspace--with-toc {
-    grid-template-columns: 1fr;
-    gap: var(--ui-space-4);
-  }
-
-  .docs-card-grid {
-    grid-template-columns: 1fr;
   }
 }
 

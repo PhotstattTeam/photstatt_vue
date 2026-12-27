@@ -1,6 +1,8 @@
 //人机验证门控服务：登录失败计数与限流锁持久化（localStorage）、客户端全局+邮箱双轨触发、一次性 ticket（绑定场景与邮箱）
 //仅用于一期本地演示；二期接后端 /api/v1/auth/challenge* 后整层替换为服务端状态
 
+import { normalizeEmail } from '@/utils/account-rules'
+import { createPrefixedId, isPlainRecord, resolveDefaultStorage } from '@/utils/storage'
 import type {
   ChallengePurpose,
   ChallengeSelection,
@@ -51,31 +53,14 @@ export interface CaptchaGateOptions {
   ticketTtlMs?: number
 }
 
-function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase()
-}
+const MAX_FUTURE_CLOCK_SKEW_MS = 60_000
 
 function scopeKey(purpose: ChallengePurpose, email: string): string {
   return `${purpose}:${normalizeEmail(email)}`
 }
 
 function createTicketId(): string {
-  const uuid = globalThis.crypto?.randomUUID?.()
-  if (uuid) return `pass_${uuid}`
-
-  return `pass_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-}
-
-function resolveDefaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return createPrefixedId('pass', '_')
 }
 
 function createEmptyPersistedState(): PersistedGateState {
@@ -88,7 +73,7 @@ function createEmptyPersistedState(): PersistedGateState {
 }
 
 function parseFailureEntry(value: unknown, now: number, windowMs: number): FailureEntry | null {
-  if (!isRecord(value)) return null
+  if (!isPlainRecord(value)) return null
   const count = value.count
   const lastFailureAt = value.lastFailureAt
   if (
@@ -100,12 +85,18 @@ function parseFailureEntry(value: unknown, now: number, windowMs: number): Failu
   ) {
     return null
   }
+  if (lastFailureAt > now + MAX_FUTURE_CLOCK_SKEW_MS) return null
   if (now - lastFailureAt > windowMs) return null
   return { count: Math.floor(count), lastFailureAt }
 }
 
-function parseLockState(value: unknown, now: number, windowMs: number): ChallengeLockState | null {
-  if (!isRecord(value)) return null
+function parseLockState(
+  value: unknown,
+  now: number,
+  windowMs: number,
+  maxLockMs: number,
+): ChallengeLockState | null {
+  if (!isPlainRecord(value)) return null
   const consecutiveFailures = value.consecutiveFailures
   const lockedUntil = value.lockedUntil
   const updatedAt = value.updatedAt
@@ -122,8 +113,12 @@ function parseLockState(value: unknown, now: number, windowMs: number): Challeng
     return null
   }
 
-  const activeLock = lockedUntil > now ? lockedUntil : 0
-  const activeFailures = now - updatedAt <= windowMs ? Math.floor(consecutiveFailures) : 0
+  //钳制未来锁定上界，防止时钟回拨或篡改 localStorage 导致永久锁定
+  const activeLock = lockedUntil > now ? Math.min(lockedUntil, now + maxLockMs) : 0
+  const activeFailures =
+    updatedAt <= now + MAX_FUTURE_CLOCK_SKEW_MS && now - updatedAt <= windowMs
+      ? Math.floor(consecutiveFailures)
+      : 0
   if (activeLock === 0 && activeFailures === 0) return null
 
   return {
@@ -144,6 +139,7 @@ export class CaptchaGateService {
   private readonly ticketTtlMs: number
 
   private memoryState: PersistedGateState = createEmptyPersistedState()
+  private storageWriteFailed = false
   private readonly tickets = new Map<string, VerificationTicketRecord>()
 
   constructor(options: CaptchaGateOptions) {
@@ -163,14 +159,14 @@ export class CaptchaGateService {
   }
 
   private pruneState(raw: unknown): PersistedGateState {
-    if (!isRecord(raw) || raw.version !== 1) {
+    if (!isPlainRecord(raw) || raw.version !== 1) {
       return createEmptyPersistedState()
     }
 
     const currentNow = this.now()
     const next = createEmptyPersistedState()
 
-    if (isRecord(raw.emailFailures)) {
+    if (isPlainRecord(raw.emailFailures)) {
       for (const [email, entry] of Object.entries(raw.emailFailures)) {
         const normalized = normalizeEmail(email)
         if (!normalized) continue
@@ -181,9 +177,14 @@ export class CaptchaGateService {
 
     next.clientFailures = parseFailureEntry(raw.clientFailures, currentNow, this.failureWindowMs)
 
-    if (isRecord(raw.locks)) {
+    if (isPlainRecord(raw.locks)) {
       for (const [key, entry] of Object.entries(raw.locks)) {
-        const parsed = parseLockState(entry, currentNow, this.failureWindowMs)
+        const parsed = parseLockState(
+          entry,
+          currentNow,
+          this.failureWindowMs,
+          this.rateLimitLockMs,
+        )
         if (parsed) next.locks[key] = parsed
       }
     }
@@ -193,7 +194,7 @@ export class CaptchaGateService {
 
   private readState(): PersistedGateState {
     const storage = this.getStorage()
-    if (!storage) {
+    if (!storage || this.storageWriteFailed) {
       return this.pruneState(this.memoryState)
     }
 
@@ -209,6 +210,11 @@ export class CaptchaGateService {
     try {
       return this.pruneState(JSON.parse(raw))
     } catch {
+      try {
+        storage.removeItem(CAPTCHA_GATE_STORAGE_KEY)
+      } catch {
+        //忽略清理损坏键异常
+      }
       return createEmptyPersistedState()
     }
   }
@@ -228,11 +234,14 @@ export class CaptchaGateService {
     try {
       if (isEmpty) {
         storage.removeItem(CAPTCHA_GATE_STORAGE_KEY)
+        this.storageWriteFailed = false
         return
       }
       storage.setItem(CAPTCHA_GATE_STORAGE_KEY, JSON.stringify(pruned))
+      this.storageWriteFailed = false
     } catch {
-      //隐私模式或配额受限时保留内存状态，避免阻塞正常流程
+      //隐私模式或配额受限时切到内存态回退，避免后续 readState 读到旧值或空值丢失限流与失败次数
+      this.storageWriteFailed = true
     }
   }
 
@@ -319,7 +328,7 @@ export class CaptchaGateService {
       }
     }
 
-    const result = await this.challengeService.verify(selection)
+    const result = await this.challengeService.verify(selection, context.purpose)
     const key = scopeKey(context.purpose, context.email)
     const globalKey = `${context.purpose}:*`
     const currentNow = this.now()
@@ -367,6 +376,13 @@ export class CaptchaGateService {
     delete state.locks[key]
     delete state.locks[globalKey]
     this.writeState(state)
+
+    //签发新 ticket 前顺手清理已过期或已使用的历史 ticket，防止 Map 无界增长
+    for (const [id, record] of this.tickets.entries()) {
+      if (record.used || currentNow > record.expiresAt) {
+        this.tickets.delete(id)
+      }
+    }
 
     const ticket = createTicketId()
     this.tickets.set(ticket, {
@@ -430,6 +446,7 @@ export class CaptchaGateService {
 
   resetAll(): void {
     this.memoryState = createEmptyPersistedState()
+    this.storageWriteFailed = false
     this.tickets.clear()
     const storage = this.getStorage()
     try {

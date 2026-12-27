@@ -236,5 +236,31 @@ describe('plan-insights', () => {
 
     const timeline = getTimelinePlans(plans, now, 2)
     expect(timeline.map((item) => item.plan.id)).toEqual(['overdue-first', 'done-mid'])
+
+    //昨天刚好在今天 00:00 结束的已完成计划不应挤占“今日及未来”优先名额
+    const midnightBoundaryPlans: PersonalPlan[] = [
+      makePlan({
+        id: 'ended-exactly-midnight',
+        status: 'completed',
+        startAt: localTime(2026, 6, 14, 22, 0),
+        endAt: localTime(2026, 6, 15, 0, 0),
+      }),
+      makePlan({
+        id: 'today-active',
+        status: 'not_started',
+        startAt: localTime(2026, 6, 15, 9, 0),
+        endAt: localTime(2026, 6, 15, 10, 0),
+      }),
+      makePlan({
+        id: 'tomorrow-active',
+        status: 'not_started',
+        startAt: localTime(2026, 6, 16, 9, 0),
+        endAt: localTime(2026, 6, 16, 10, 0),
+      }),
+    ]
+    expect(getTimelinePlans(midnightBoundaryPlans, now, 2).map((item) => item.plan.id)).toEqual([
+      'today-active',
+      'tomorrow-active',
+    ])
   })
 })

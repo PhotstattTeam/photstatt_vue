@@ -2,10 +2,17 @@
 //应用根壳层：主题 Provider、侧边栏与转场
 //二期新增业务页面时直接扩展侧边栏导航链接
 
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, RouterView, useRoute, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  RouterLink,
+  RouterView,
+  useRoute,
+  useRouter,
+  type RouteLocationNormalizedLoaded,
+} from 'vue-router'
 import {
   UiConfigProvider,
+  UiDialogProvider,
   UiMessageProvider,
   UiNotificationProvider,
   UiText,
@@ -13,13 +20,25 @@ import {
   useHoverFrame,
 } from 'photstatt-ui'
 
+import brandLogoUrl from '@/assets/photstatt-logo.png'
 import AccountMenu from '@/components/common/AccountMenu.vue'
 import SiteLinks from '@/components/common/link.vue'
 import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
+import { PLAN_GROUPS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-group-repository'
+import { PLANS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-repository'
+import { HOME_ROUTE_NAME, resolveAccessRedirect } from '@/router'
+import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
+import { useTodoStore } from '@/stores/todo'
+import { SESSION_STORAGE_KEY } from '@/utils/session'
+import { buildScopedStorageKey } from '@/utils/storage'
+import { THEME_STORAGE_KEY } from '@/utils/theme'
 
-//初始化路由与主题状态
+//初始化路由、认证、计划与主题状态
 const route = useRoute()
+const router = useRouter()
+const authStore = useAuthStore()
+const todoStore = useTodoStore()
 const themeStore = useThemeStore()
 
 //按路由元信息控制主侧边栏与认证页主题条
@@ -71,17 +90,36 @@ function prefersReducedMotion(): boolean {
 }
 //使用可选链兼容无 matchMedia 的测试运行环境
 
-//监听真实路径切换并按模块分组触发转场
+//点击品牌标识时：已在纯净主页且存在滚动偏移则回到顶部，其他情况交由 RouterLink 正常重定向至主页
+function handleBrandClick(event: MouseEvent): void {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+    return
+  }
+  const isAtCleanHome =
+    route.name === HOME_ROUTE_NAME && !route.hash && Object.keys(route.query).length === 0
+  if (isAtCleanHome && window.scrollY > 0 && typeof window.scrollTo === 'function') {
+    window.scrollTo({
+      top: 0,
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+  }
+}
+
+//监听真实路径切换并按模块分组触发转场（原始值数组源避免每次求值分配对象）
 watch(
-  () => ({
-    path: route.path,
-    group: typeof route.meta.transitionGroup === 'string' ? route.meta.transitionGroup : '',
-  }),
-  (next, previous) => {
+  [
+    () => route.path,
+    () => (typeof route.meta.transitionGroup === 'string' ? route.meta.transitionGroup : ''),
+  ],
+  ([nextPath, nextGroup], previous) => {
     if (!previous) return
-    if (next.path === previous.path) return
-    if (next.group && next.group === previous.group) return
-    if (prefersReducedMotion()) return
+    const [prevPath, prevGroup] = previous
+    if (nextPath === prevPath) return
+    if ((nextGroup && nextGroup === prevGroup) || prefersReducedMotion()) {
+      window.clearTimeout(hideTimer)
+      transitionVisible.value = false
+      return
+    }
 
     const meta = resolveTransitionMeta()
     transitionTitle.value = meta.title
@@ -107,26 +145,98 @@ watch(
   { immediate: true },
 )
 
-//卸载前清理残留转场定时器
+//根据最新会话状态校正当前路由访问权限
+function reconcileRouteAccess(): void {
+  const redirectTarget = resolveAccessRedirect(route, authStore)
+  if (redirectTarget) {
+    void router.replace(redirectTarget)
+  }
+}
+
+//响应其他标签页对 localStorage 的修改，同步登录态、计划列表与主题偏好
+function handleStorageSync(event: StorageEvent): void {
+  if (event.storageArea && event.storageArea !== window.localStorage) return
+
+  if (event.key === null || event.key === THEME_STORAGE_KEY) {
+    themeStore.restoreTheme()
+  }
+
+  if (event.key === null || event.key === SESSION_STORAGE_KEY) {
+    authStore.restoreSession()
+    reconcileRouteAccess()
+    return
+  }
+
+  const email = authStore.currentEmail.trim()
+  const currentPlanKey = email ? buildScopedStorageKey(PLANS_STORAGE_KEY_PREFIX, email) : ''
+  const currentGroupKey = email
+    ? buildScopedStorageKey(PLAN_GROUPS_STORAGE_KEY_PREFIX, email)
+    : ''
+  if (currentPlanKey && event.key === currentPlanKey && authStore.isAuthenticated) {
+    void todoStore.load({ silent: true }).catch(() => {})
+  }
+  if (currentGroupKey && event.key === currentGroupKey && authStore.isAuthenticated) {
+    void todoStore.loadGroups({ silent: true }).catch(() => {})
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('storage', handleStorageSync)
+})
+
+//卸载前清理残留转场定时器与跨标签页存储监听
 onBeforeUnmount(() => {
   window.clearTimeout(hideTimer)
+  window.removeEventListener('storage', handleStorageSync)
 })
 </script>
 
 <template>
   <UiConfigProvider :theme="themeStore.mode" locale="zh-CN">
-    <UiMessageProvider>
-      <UiNotificationProvider>
-        <div class="app-layout" :class="{ 'app-shell': showSidebar }">
-          <aside v-if="showSidebar" class="app-sidebar" aria-label="主导航">
-            <div class="app-brand">
-              <UiText level="meta" tag="p" class="app-brand__eyebrow">PHOTSTATT</UiText>
-              <UiText level="support" tag="p" class="app-brand__sub">PHASE 1 · 个人计划</UiText>
+    <UiDialogProvider>
+      <UiMessageProvider>
+        <UiNotificationProvider>
+        <div
+          class="relative min-h-screen bg-canvas"
+          :class="{
+            'app-shell grid grid-cols-[15rem_minmax(0,1fr)] max-[768px]:grid-cols-1': showSidebar,
+          }"
+        >
+          <aside
+            v-if="showSidebar"
+            class="app-sidebar sticky top-0 z-[var(--ui-z-header)] flex h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-paper px-4 py-6 text-ink max-[768px]:h-auto max-[768px]:gap-3 max-[768px]:border-r-0 max-[768px]:border-b max-[768px]:p-4"
+            aria-label="主导航"
+          >
+            <div class="px-3">
+              <RouterLink
+                class="app-brand inline-flex max-w-full items-center gap-2.5 no-underline outline-none focus:outline-none focus-visible:outline-none"
+                :to="{ name: HOME_ROUTE_NAME }"
+                aria-label="PHOTSTATT，返回主页"
+                @click="handleBrandClick"
+              >
+                <img
+                  class="app-brand__logo size-7 shrink-0 select-none object-contain"
+                  :src="brandLogoUrl"
+                  alt=""
+                  aria-hidden="true"
+                  width="28"
+                  height="28"
+                  decoding="async"
+                />
+                <UiText
+                  level="meta"
+                  tag="span"
+                  strong
+                  class="app-brand__title m-0 block whitespace-nowrap text-accent!"
+                >
+                  PHOTSTATT
+                </UiText>
+              </RouterLink>
             </div>
 
             <nav
               ref="navRef"
-              class="app-nav"
+              class="app-nav relative flex flex-col gap-1 max-[768px]:flex-row max-[768px]:flex-wrap max-[768px]:gap-2"
               aria-label="应用菜单"
               @pointerover="handlePointerOver"
               @pointerleave="handlePointerLeave"
@@ -134,28 +244,47 @@ onBeforeUnmount(() => {
               @focusout="handleFocusOut"
             >
               <span class="ui-hover-frame" :style="frameStyle" aria-hidden="true" />
-              <RouterLink class="app-nav__link ui-type-body" to="/"> 个人计划 </RouterLink>
-              <RouterLink class="app-nav__link ui-type-body" to="/insights"> 数据统计 </RouterLink>
+              <RouterLink
+                class="app-nav__link ui-type-body relative z-[1] block w-full cursor-pointer border-0 bg-transparent p-3 text-left text-muted-strong! no-underline hover:text-ink! focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-ink! max-[768px]:w-auto"
+                to="/"
+              >
+                个人计划
+              </RouterLink>
+              <RouterLink
+                class="app-nav__link ui-type-body relative z-[1] block w-full cursor-pointer border-0 bg-transparent p-3 text-left text-muted-strong! no-underline hover:text-ink! focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-ink! max-[768px]:w-auto"
+                to="/insights"
+              >
+                数据统计
+              </RouterLink>
             </nav>
 
-            <div class="app-sidebar__bottom">
-              <section class="app-sidebar__theme" aria-label="外观主题设置">
-                <UiText level="meta" tag="p" class="app-sidebar__label">外观主题</UiText>
+            <div class="mt-auto flex flex-col gap-4 max-[768px]:mt-0 max-[768px]:gap-3">
+              <section
+                class="flex flex-col gap-2 px-3 max-[768px]:p-0"
+                aria-label="外观主题设置"
+              >
+                <UiText level="meta" tag="p" class="m-0 text-muted!">外观主题</UiText>
                 <ThemeSwitcher block />
               </section>
 
-              <footer class="app-sidebar__footer">
+              <footer class="border-t border-line-soft pt-3 max-[768px]:px-0 max-[768px]:pb-0">
                 <AccountMenu />
               </footer>
             </div>
           </aside>
 
-          <div v-else-if="showAuthThemeBar" class="auth-theme-bar">
+          <div
+            v-else-if="showAuthThemeBar"
+            class="auth-theme-bar fixed top-4 right-4 z-[var(--ui-z-header)] max-[640px]:static max-[640px]:flex max-[640px]:justify-end max-[640px]:px-4 max-[640px]:pt-4"
+          >
             <ThemeSwitcher />
           </div>
 
-          <div class="app-main">
-            <div class="app-main__content">
+          <div
+            class="flex min-h-screen min-w-0 flex-col"
+            :class="{ 'max-[768px]:min-h-0': showSidebar }"
+          >
+            <div class="flex min-w-0 flex-[1_0_auto] flex-col">
               <RouterView v-slot="{ Component, route: viewRoute }">
                 <Transition name="app-page" mode="out-in">
                   <component :is="Component" :key="resolveRouteViewKey(viewRoute)" />
@@ -163,7 +292,10 @@ onBeforeUnmount(() => {
               </RouterView>
             </div>
 
-            <footer class="app-footer" aria-label="页面底部链接">
+            <footer
+              class="app-footer flex-none border-t border-line-soft px-4 py-5"
+              aria-label="页面底部链接"
+            >
               <SiteLinks />
             </footer>
           </div>
@@ -177,137 +309,21 @@ onBeforeUnmount(() => {
         />
       </UiNotificationProvider>
     </UiMessageProvider>
+    </UiDialogProvider>
   </UiConfigProvider>
 </template>
 
 <style scoped>
-.app-layout {
-  position: relative;
-  min-height: 100vh;
-  background: var(--ui-surface-canvas);
+/*侧边栏品牌标识放大字号，复用组件库排版与字距 token*/
+.app-brand__title {
+  font-size: var(--ui-font-size-xl);
+  line-height: 1.15;
+  letter-spacing: var(--ui-letter-spacing-wide);
 }
 
-.app-shell {
-  display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
-}
-
-.auth-theme-bar {
-  position: fixed;
-  top: var(--ui-space-4);
-  right: var(--ui-space-4);
-  z-index: var(--ui-z-header);
-}
-
-.app-sidebar {
-  position: sticky;
-  top: 0;
-  z-index: 3100;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-6);
-  height: 100vh;
-  padding: var(--ui-space-6) var(--ui-space-4);
-  background: var(--ui-color-paper);
-  color: var(--ui-color-text-on-light);
-  border-right: var(--ui-border-width) solid var(--ui-color-line);
-  overflow-y: auto;
-}
-
-.app-brand {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-  padding: 0 var(--ui-space-3);
-}
-
-.app-brand__eyebrow {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.app-brand__sub {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.app-nav {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-}
-
-.app-nav__link {
-  position: relative;
-  z-index: 1;
-  display: block;
-  width: 100%;
-  padding: var(--ui-space-3) var(--ui-space-3);
-  color: var(--ui-color-muted-strong);
-  text-align: left;
-  text-decoration: none;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.app-nav__link:hover,
-.app-nav__link[aria-current='page'] {
-  color: var(--ui-color-text-on-light);
-}
-
-.app-nav__link:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: -2px;
-}
-
+/*仅保留 hover-frame 颜色变量与路由切页模糊过渡*/
 .app-nav .ui-hover-frame {
   --ui-hover-frame-color: var(--ui-color-line-strong);
-}
-
-.app-sidebar__bottom {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-4);
-  margin-top: auto;
-}
-
-.app-sidebar__theme {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  padding: 0 var(--ui-space-3);
-}
-
-.app-sidebar__footer {
-  padding-top: var(--ui-space-3);
-  border-top: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.app-sidebar__label {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.app-main {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 100vh;
-}
-
-.app-main__content {
-  display: flex;
-  flex: 1 0 auto;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.app-footer {
-  flex: none;
-  padding: var(--ui-space-5) var(--ui-space-4);
-  border-top: var(--ui-border-width) solid var(--ui-color-line-soft);
 }
 
 .app-page-enter-active,
@@ -330,57 +346,6 @@ onBeforeUnmount(() => {
 .app-page-leave-to {
   opacity: 0;
   filter: blur(16px);
-}
-
-@media (max-width: 768px) {
-  .app-shell {
-    grid-template-columns: 1fr;
-  }
-
-  .app-sidebar {
-    position: sticky;
-    height: auto;
-    gap: var(--ui-space-3);
-    padding: var(--ui-space-4);
-    border-right: none;
-    border-bottom: var(--ui-border-width) solid var(--ui-color-line);
-  }
-
-  .app-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: var(--ui-space-2);
-  }
-
-  .app-nav__link {
-    width: auto;
-  }
-
-  .app-sidebar__bottom {
-    margin-top: 0;
-    gap: var(--ui-space-3);
-  }
-
-  .app-sidebar__theme {
-    padding: 0;
-  }
-
-  .app-sidebar__footer {
-    padding: var(--ui-space-3) 0 0;
-  }
-
-  .app-shell .app-main {
-    min-height: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .auth-theme-bar {
-    position: static;
-    display: flex;
-    justify-content: flex-end;
-    padding: var(--ui-space-4) var(--ui-space-4) 0;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

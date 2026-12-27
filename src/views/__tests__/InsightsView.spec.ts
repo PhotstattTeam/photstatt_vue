@@ -169,4 +169,44 @@ describe('InsightsView', () => {
 
     wrapper.unmount()
   })
+
+  it('updates overdue and today counts automatically across deadline and midnight', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    vi.setSystemTime(localTime(2026, 6, 15, 23, 59))
+
+    const email = 'midnight@photstatt.local'
+    writeSession({ email, displayName: '跨日测试用户' })
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '今日晚间任务',
+      note: '',
+      startAt: localTime(2026, 6, 15, 22, 0),
+      endAt: localTime(2026, 6, 16, 0, 0),
+      status: 'in_progress',
+    })
+
+    const { wrapper } = await mountInsightsView()
+
+    const findStatValue = (label: string) =>
+      wrapper
+        .findAll('.ui-statistic')
+        .find((node) => node.attributes('aria-label') === label)
+        ?.find('.ui-statistic__value')
+        .text()
+
+    expect(findStatValue('已延期')).toBe('0')
+    expect(findStatValue('今日安排')).toBe('1')
+
+    //推进 2 分钟跨过午夜 00:00，原计划进入已延期且不再属于新一天「今日安排」
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    await flushPromises()
+
+    expect(findStatValue('已延期')).toBe('1')
+    expect(findStatValue('今日安排')).toBe('0')
+    expect(wrapper.find('.insights__time-tile--overdue').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
 })

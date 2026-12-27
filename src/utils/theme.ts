@@ -3,6 +3,8 @@
 
 import type { ConfigProviderTheme, ResolvedConfigProviderTheme } from 'photstatt-ui'
 
+import { resolveDefaultStorage } from './storage'
+
 //主题模式常量、默认值与中文标签
 export const THEME_MODES = ['light', 'dark', 'system'] as const
 
@@ -29,16 +31,6 @@ export function normalizeThemeMode(value: unknown): ThemeMode {
   const normalized = value.trim().toLowerCase()
   return isThemeMode(normalized) ? normalized : DEFAULT_THEME_MODE
 }
-
-//安全获取浏览器本地存储实例
-function resolveDefaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
-  }
-}
-//兼容隐私模式、禁用存储或无 window 的测试环境
 
 //安全读取主题偏好，异常或非法值均降级
 export function readThemeMode(storageOverride?: Storage): ThemeMode {
@@ -69,7 +61,7 @@ export function writeThemeMode(mode: ThemeMode, storageOverride?: Storage): bool
 }
 
 //检测当前系统是否偏好深色外观
-export function prefersDarkScheme(): boolean {
+function prefersDarkScheme(): boolean {
   try {
     return (
       typeof window !== 'undefined' &&

@@ -1,4 +1,4 @@
-//个人计划字段清洗、标签与图片处理工具
+//个人计划字段清洗、标签、图片、任务与进度联动工具
 //二期将本地图片压缩替换为后端上传接口。
 
 import {
@@ -7,29 +7,41 @@ import {
   MAX_PLAN_IMAGE_NAME_LENGTH,
   MAX_PLAN_TAG_COUNT,
   MAX_PLAN_TAG_LABEL_LENGTH,
+  MAX_PLAN_TASK_COUNT,
+  MAX_PLAN_TASK_TITLE_LENGTH,
   PLAN_STATUSES,
+  PLAN_TASK_STATUSES,
   type PersonalPlan,
+  type PlanGroup,
   type PlanImage,
   type PlanStatus,
   type PlanTag,
+  type PlanTask,
+  type PlanTaskInput,
+  type PlanTaskStatus,
 } from '../types/TodoConstant'
+import { countCodePoints, normalizeEmail } from './account-rules'
+import { createPrefixedId, isPlainRecord } from './storage'
+import { floorToFiveMinutes } from './time'
+import { hasAsciiControlChars, isSafeHttpUrl } from './url'
 
 //校验常量、正则与图片压缩参数
 const VALID_PLAN_STATUSES: ReadonlySet<string> = new Set(PLAN_STATUSES)
+const VALID_TASK_STATUSES: ReadonlySet<string> = new Set(PLAN_TASK_STATUSES)
 const HEX_6_PATTERN = /^#[0-9a-fA-F]{6}$/
 const HEX_3_PATTERN = /^#[0-9a-fA-F]{3}$/
 const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
 
-export const ACCEPTED_PLAN_IMAGE_TYPES = [
+const ACCEPTED_PLAN_IMAGE_TYPES = [
   'image/png',
   'image/jpeg',
   'image/webp',
   'image/gif',
 ] as const
 export const ACCEPTED_PLAN_IMAGE_ACCEPT = ACCEPTED_PLAN_IMAGE_TYPES.join(',')
-export const MAX_PLAN_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
-export const MAX_PLAN_IMAGE_DIMENSION = 1280
-export const MAX_PLAN_IMAGE_DATA_URL_LENGTH = 360_000
+const MAX_PLAN_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
+const MAX_PLAN_IMAGE_DIMENSION = 1280
+const MAX_PLAN_IMAGE_DATA_URL_LENGTH = 360_000
 //单张上限约 250KB 二进制，防止原图撑爆 localStorage 配额
 
 //图片处理错误码与异常类
@@ -50,31 +62,25 @@ export class PlanImageError extends Error {
   }
 }
 
-//判断未知值是否为普通对象
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
+//判断未知值是否为非数组普通对象（复用公共守卫）
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value)
 }
 
-//按码点计算字符串真实长度
-function charLength(value: string): number {
-  return [...value].length
+//生成标签、图片、任务或计划组唯一标识
+export function createPlanAssetId(prefix: 'tag' | 'img' | 'task' | 'group'): string {
+  return createPrefixedId(prefix, '-')
 }
-//展开运算符按 Unicode 码点计数，避免 emoji 长度误算
 
-//生成标签或图片唯一标识
-export function createPlanAssetId(prefix: 'tag' | 'img'): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `${prefix}-${crypto.randomUUID()}`
-  }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+//折叠换行与制表符为单个空格并去首尾空白（保留用户主动输入的普通空格）
+export function normalizeSingleLineText(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, ' ').trim()
 }
-//优先使用 randomUUID，旧环境回退时间戳加随机串
 
 //规范化计划标题文本
 export function normalizeTitle(raw: string): string {
-  return raw.replace(/[\r\n\t]+/g, ' ').trim()
+  return normalizeSingleLineText(raw)
 }
-//只折叠换行与制表符，保留用户主动输入的普通空格
 
 //规范化计划备注文本
 export function normalizeNote(raw: string): string {
@@ -86,9 +92,29 @@ export function isPlanStatus(value: unknown): value is PlanStatus {
   return typeof value === 'string' && VALID_PLAN_STATUSES.has(value)
 }
 
+//判断计划是否处于仍需推进的待处理状态（未开始或进行中）
+export function isPendingPlan(plan: Pick<PersonalPlan, 'status'>): boolean {
+  return plan.status === 'not_started' || plan.status === 'in_progress'
+}
+
+//按开始时间升序排列计划，开始时间相同则按创建时间升序
+export function sortPlansByStartAt(plans: readonly PersonalPlan[]): PersonalPlan[] {
+  return [...plans].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt)
+}
+
+//按 order 与创建时间升序排列自建计划组
+export function sortPlanGroups(groups: readonly PlanGroup[]): PlanGroup[] {
+  return [...groups].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt)
+}
+
+//生成用于去重和筛选比较的标签键（去首尾空白并转小写）
+export function tagKey(label: string): string {
+  return label.trim().toLowerCase()
+}
+
 //规范化自定义标签名称
 export function normalizeTagLabel(raw: string): string {
-  return raw.replace(/[\r\n\t]+/g, ' ').trim()
+  return normalizeSingleLineText(raw)
 }
 
 //校验六位十六进制颜色格式
@@ -114,7 +140,7 @@ export function normalizeHexColor(raw: unknown, fallback = DEFAULT_PLAN_TAG_COLO
 //支持 #RGB 简写自动展开，非法输入安全回退默认色
 
 //解析十六进制颜色 RGB 通道
-export function parseHexRgb(hex: string): { r: number; g: number; b: number } {
+function parseHexRgb(hex: string): { r: number; g: number; b: number } {
   const normalized = normalizeHexColor(hex)
   return {
     r: Number.parseInt(normalized.slice(1, 3), 16),
@@ -136,7 +162,7 @@ export function getHexColorLuminance(hex: string): number {
 
 //规范化并截断图片名称
 export function normalizeImageName(raw: string): string {
-  const cleaned = raw.replace(/[\r\n\t]+/g, ' ').trim()
+  const cleaned = normalizeSingleLineText(raw)
   if (!cleaned) return '图片附件'
   const chars = [...cleaned]
   return chars.length > MAX_PLAN_IMAGE_NAME_LENGTH
@@ -144,24 +170,19 @@ export function normalizeImageName(raw: string): string {
     : cleaned
 }
 
-//校验图片地址是否属于安全协议
+//校验图片地址是否属于安全协议（位图 Base64 Data URL 或合法 http/https 外链）
 export function isSafePlanImageSrc(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
-  if (!trimmed) return false
+  if (!trimmed || hasAsciiControlChars(trimmed)) return false
 
   if (trimmed.startsWith('data:')) {
     return SAFE_DATA_IMAGE_PATTERN.test(trimmed)
   }
 
-  try {
-    const parsed = new URL(trimmed)
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
-  } catch {
-    return false
-  }
+  return isSafeHttpUrl(trimmed)
 }
-//仅放行位图 Base64 与 http/https，排除 svg 与 javascript 防 XSS
+//复用 isSafeHttpUrl 防空主机名与控制字符；位图 Data URL 保持与上传白名单（png/jpeg/jpg/webp/gif）一致
 
 //清洗并去重计划标签数组
 export function sanitizePlanTags(rawTags: unknown): PlanTag[] {
@@ -175,10 +196,10 @@ export function sanitizePlanTags(rawTags: unknown): PlanTag[] {
     if (!isRecord(item)) continue
 
     const label = typeof item.label === 'string' ? normalizeTagLabel(item.label) : ''
-    const labelLen = charLength(label)
+    const labelLen = countCodePoints(label)
     if (labelLen < 1 || labelLen > MAX_PLAN_TAG_LABEL_LENGTH) continue
 
-    const dedupeKey = label.toLowerCase()
+    const dedupeKey = tagKey(label)
     if (seenLabels.has(dedupeKey)) continue
     seenLabels.add(dedupeKey)
 
@@ -231,7 +252,7 @@ export function collectUniquePlanTags(
   for (const plan of plans) {
     const tags = Array.isArray(plan.tags) ? plan.tags : []
     for (const tag of tags) {
-      const key = tag.label.trim().toLowerCase()
+      const key = tagKey(tag.label)
       if (!key) continue
       const existing = byKey.get(key)
       if (!existing || plan.updatedAt >= existing.updatedAt) {
@@ -269,7 +290,7 @@ export function calculateContainedDimensions(
 //小图不放大，仅对超出最大边长的大图等比缩小
 
 //读取 Blob 为 Base64 Data URL
-export function readFileAsDataUrl(file: Blob): Promise<string> {
+function readFileAsDataUrl(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
@@ -477,3 +498,205 @@ export function createPlanImageFromUrl(rawUrl: string, rawName?: string): PlanIm
   }
 }
 //自动取 URL 末段作默认文件名，解码失败时安全回退默认文案
+
+//校验未知值是否为合法任务状态
+export function isPlanTaskStatus(value: unknown): value is PlanTaskStatus {
+  return typeof value === 'string' && VALID_TASK_STATUSES.has(value)
+}
+
+//将任意数字钳制为 0–100 整数百分比
+export function clampPlanProgress(value: unknown, fallback = 0): number {
+  const num =
+    typeof value === 'number' && Number.isFinite(value)
+      ? value
+      : Number.isFinite(fallback)
+        ? fallback
+        : 0
+  return Math.max(0, Math.min(100, Math.round(num)))
+}
+
+//统计计划任务总数与已完成数
+export function countCompletedTasks(tasks?: readonly PlanTask[] | null): {
+  completed: number
+  total: number
+} {
+  if (!Array.isArray(tasks) || tasks.length === 0) {
+    return { completed: 0, total: 0 }
+  }
+  let completed = 0
+  for (const task of tasks) {
+    if (task.status === 'completed') {
+      completed += 1
+    }
+  }
+  return { completed, total: tasks.length }
+}
+
+//按任务完成比例计算 0–100 进度；无任务时返回 null
+export function calculateTaskProgress(tasks?: readonly PlanTask[] | null): number | null {
+  const { completed, total } = countCompletedTasks(tasks)
+  if (total === 0) return null
+  return Math.round((completed / total) * 100)
+}
+
+//根据是否人工覆盖决定当前应生效的进度值
+export function resolvePlanProgress(
+  tasks: readonly PlanTask[] | null | undefined,
+  currentProgress: number | undefined,
+  progressManualOverride: boolean | undefined,
+): number {
+  const safeCurrent = clampPlanProgress(currentProgress, 0)
+  if (progressManualOverride === true) {
+    return safeCurrent
+  }
+  const autoProgress = calculateTaskProgress(tasks)
+  return autoProgress !== null ? autoProgress : safeCurrent
+}
+//已人工覆盖时始终保留手填数值，避免任务状态变化静默覆盖人工进度
+
+//手动设置进度并锁定人工覆盖标记
+export function applyManualProgress(value: number): {
+  progress: number
+  progressManualOverride: true
+} {
+  return {
+    progress: clampPlanProgress(value, 0),
+    progressManualOverride: true,
+  }
+}
+
+//恢复自动计算进度：取消人工覆盖，有任务时立即按任务完成比例回算
+export function restoreAutoProgress(
+  tasks: readonly PlanTask[] | null | undefined,
+  fallbackProgress = 0,
+): {
+  progress: number
+  progressManualOverride: false
+} {
+  const autoProgress = calculateTaskProgress(tasks)
+  return {
+    progress: autoProgress !== null ? autoProgress : clampPlanProgress(fallbackProgress, 0),
+    progressManualOverride: false,
+  }
+}
+
+//清洗读取自存储的任务数组，丢弃损坏条目并按 order 排序重编号
+export function sanitizePlanTasks(rawTasks: unknown): PlanTask[] {
+  if (!Array.isArray(rawTasks)) return []
+
+  const seenIds = new Set<string>()
+  const result: PlanTask[] = []
+
+  for (const item of rawTasks) {
+    if (result.length >= MAX_PLAN_TASK_COUNT) break
+    if (!isRecord(item)) continue
+
+    const title = typeof item.title === 'string' ? normalizeTitle(item.title) : ''
+    const len = countCodePoints(title)
+    if (len < 1 || len > MAX_PLAN_TASK_TITLE_LENGTH) continue
+
+    const status: PlanTaskStatus = isPlanTaskStatus(item.status) ? item.status : 'todo'
+    const rawId = typeof item.id === 'string' ? item.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : createPlanAssetId('task')
+    seenIds.add(id)
+
+    const order =
+      typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : result.length
+    const dueAt =
+      typeof item.dueAt === 'number' && Number.isFinite(item.dueAt)
+        ? floorToFiveMinutes(item.dueAt)
+        : null
+    const assigneeEmail =
+      typeof item.assigneeEmail === 'string' && item.assigneeEmail.trim()
+        ? item.assigneeEmail.trim().toLowerCase()
+        : null
+
+    result.push({
+      id,
+      title,
+      status,
+      order,
+      dueAt,
+      assigneeEmail,
+    })
+  }
+
+  return result
+    .sort((a, b) => a.order - b.order)
+    .map((task, index) => ({
+      ...task,
+      order: index,
+    }))
+}
+
+//规范化并校验提交的任务入参数组；非法条目返回错误提示消息
+export function normalizePlanTaskInputs(
+  rawTasks?: readonly PlanTaskInput[],
+): { tasks: PlanTask[]; error: string | null } {
+  if (rawTasks === undefined) {
+    return { tasks: [], error: null }
+  }
+  if (!Array.isArray(rawTasks)) {
+    return { tasks: [], error: '计划任务格式不合法' }
+  }
+  if (rawTasks.length > MAX_PLAN_TASK_COUNT) {
+    return { tasks: [], error: `单条计划最多包含 ${MAX_PLAN_TASK_COUNT} 个任务` }
+  }
+
+  const seenIds = new Set<string>()
+  const result: PlanTask[] = []
+
+  for (let i = 0; i < rawTasks.length; i += 1) {
+    const item = rawTasks[i]
+    if (!isRecord(item)) {
+      return { tasks: [], error: '计划任务条目格式不合法' }
+    }
+    const title = typeof item.title === 'string' ? normalizeTitle(item.title) : ''
+    const len = countCodePoints(title)
+    if (len < 1 || len > MAX_PLAN_TASK_TITLE_LENGTH) {
+      return {
+        tasks: [],
+        error: `任务标题须为 1–${MAX_PLAN_TASK_TITLE_LENGTH} 个字符`,
+      }
+    }
+    if (!isPlanTaskStatus(item.status)) {
+      return { tasks: [], error: '任务状态不合法' }
+    }
+
+    let dueAt: number | null = null
+    if (item.dueAt !== undefined && item.dueAt !== null) {
+      if (typeof item.dueAt !== 'number' || !Number.isFinite(item.dueAt)) {
+        return { tasks: [], error: '任务截止时间必须为合法时间戳' }
+      }
+      dueAt = floorToFiveMinutes(item.dueAt)
+    }
+
+    const rawId = typeof item.id === 'string' ? item.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : createPlanAssetId('task')
+    seenIds.add(id)
+
+    const assigneeEmail =
+      typeof item.assigneeEmail === 'string' && item.assigneeEmail.trim()
+        ? normalizeEmail(item.assigneeEmail)
+        : null
+
+    result.push({
+      id,
+      title,
+      status: item.status,
+      order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : i,
+      dueAt,
+      assigneeEmail,
+    })
+  }
+
+  return {
+    tasks: result
+      .sort((a, b) => a.order - b.order)
+      .map((task, index) => ({
+        ...task,
+        order: index,
+      })),
+    error: null,
+  }
+}

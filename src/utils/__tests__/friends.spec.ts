@@ -39,12 +39,15 @@ describe('friend link validation and sorting', () => {
     expect(isSafeFriendHref('https://example.com/')).toBe(true)
     expect(isSafeFriendHref('http://example.com')).toBe(true)
     expect(isSafeFriendHref('javascript:alert(1)')).toBe(false)
+    expect(isSafeFriendHref('https://')).toBe(false)
     expect(isSafeFriendHref('/relative')).toBe(false)
 
     expect(isSafeFriendAvatar('https://example.com/logo.png')).toBe(true)
     expect(isSafeFriendAvatar('/friends/logo.png')).toBe(true)
     expect(isSafeFriendAvatar('data:image/png;base64,AAA')).toBe(true)
+    expect(isSafeFriendAvatar('data:image/svg+xml;base64,PHN2Zz4=')).toBe(false)
     expect(isSafeFriendAvatar('//evil.example/a.png')).toBe(false)
+    expect(isSafeFriendAvatar('/\\evil.example/a.png')).toBe(false)
     expect(isSafeFriendAvatar('javascript:void(0)')).toBe(false)
   })
 

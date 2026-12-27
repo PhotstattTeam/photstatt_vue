@@ -7,6 +7,11 @@ export const DOC_CATEGORY_IDS = ['getting_started', 'guides'] as const
 //推导文档分类联合类型
 export type DocCategoryId = (typeof DOC_CATEGORY_IDS)[number]
 
+//校验任意值是否为合法文档分类标识
+export function isDocCategoryId(value: unknown): value is DocCategoryId {
+  return typeof value === 'string' && (DOC_CATEGORY_IDS as readonly string[]).includes(value)
+}
+
 //定义文档阅读可见性级别常量
 export const DOC_VISIBILITIES = ['all', 'admin'] as const
 

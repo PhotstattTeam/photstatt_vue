@@ -31,8 +31,8 @@ function handleThemeChange(value: string | number | boolean): void {
 
 <template>
   <UiRadioGroup
-    class="theme-switcher"
-    :class="{ 'theme-switcher--block': block }"
+    class="theme-switcher border! border-line! bg-subtle!"
+    :class="{ 'theme-switcher--block flex! w-full!': block }"
     :value="themeStore.mode"
     size="tiny"
     aria-label="切换页面主题"
@@ -45,37 +45,27 @@ function handleThemeChange(value: string | number | boolean): void {
 </template>
 
 <style scoped>
-.theme-switcher.ak-segmented {
-  background: var(--ui-surface-subtle);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-}
-
-.theme-switcher.ui-radio-group :deep(.ak-segmented__item) {
+.theme-switcher.ui-radio-group :deep([role='radio']) {
   transition:
     background-color var(--ui-motion-fast) var(--ui-ease-standard),
     color var(--ui-motion-fast) var(--ui-ease-standard);
 }
 
-.theme-switcher.ui-radio-group :deep(.ak-segmented__item:not([aria-checked='true'])) {
+.theme-switcher.ui-radio-group :deep([role='radio']:not([aria-checked='true'])) {
   color: var(--ui-color-muted);
 }
 
-.theme-switcher.ui-radio-group :deep(.ak-segmented__item:not([aria-checked='true']):not(:disabled):hover) {
+.theme-switcher.ui-radio-group :deep([role='radio']:not([aria-checked='true']):not(:disabled):hover) {
   color: var(--ui-color-text-on-light);
   background: var(--ui-surface-hover);
 }
 
-.theme-switcher.ui-radio-group :deep(.ak-segmented__item[aria-checked='true']) {
+.theme-switcher.ui-radio-group :deep([role='radio'][aria-checked='true']) {
   color: var(--ui-action-primary-text);
   background: var(--ui-action-primary-bg);
 }
 
-.theme-switcher--block {
-  display: flex;
-  width: 100%;
-}
-
-.theme-switcher--block :deep(.ak-segmented__item) {
+.theme-switcher--block :deep([role='radio']) {
   flex: 1;
   min-width: 0;
 }

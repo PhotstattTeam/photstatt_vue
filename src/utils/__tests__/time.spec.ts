@@ -88,6 +88,12 @@ describe('formatPlanDateTime', () => {
   it('pads single-digit months, days, hours, and minutes', () => {
     expect(formatPlanDateTime(localTimestamp(2026, 1, 2, 3, 4))).toBe('2026-01-02 03:04')
   })
+
+  it('safely falls back for NaN, Infinity and out-of-range timestamps without throwing', () => {
+    expect(formatPlanDateTime(Number.NaN)).toBe('-- --:--')
+    expect(formatPlanDateTime(Number.POSITIVE_INFINITY)).toBe('-- --:--')
+    expect(formatPlanDateTime(1e20)).toBe('-- --:--')
+  })
 })
 
 describe('formatPlanRange', () => {

@@ -30,6 +30,10 @@ const linkState = computed<FriendLinkState>(() => resolveFriendLinkState(props.i
 const resolvedAvatar = computed(() =>
   !avatarFailed.value && isSafeFriendAvatar(props.item.avatar) ? props.item.avatar!.trim() : '',
 )
+const fallbackMonogram = computed(() => {
+  const trimmed = props.item.name.trim()
+  return trimmed ? ([...trimmed][0]?.toUpperCase() ?? '?') : '?'
+})
 
 //根据友链状态动态选择外层标签
 const wrapperComponent = computed(() => (linkState.value === 'active' ? 'a' : 'div'))
@@ -52,121 +56,48 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
   <component
     :is="wrapperComponent"
     v-bind="wrapperAttrs"
-    class="friend-card"
-    :class="`friend-card--${linkState}`"
+    class="friend-card group flex min-h-60 min-w-0 flex-col items-center rounded-ui border border-line bg-paper px-5 py-6 text-center text-inherit no-underline shadow-[0_6px_20px_rgb(0_0_0/0.06)] transition-[border-color,transform,box-shadow] duration-180 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-[0_8px_24px_rgb(0_0_0/0.3)] motion-reduce:transform-none motion-reduce:transition-none"
+    :class="[
+      `friend-card--${linkState}`,
+      linkState === 'active'
+        ? 'hover:-translate-y-[3px] hover:border-accent hover:shadow-[0_12px_28px_rgb(0_0_0/0.1)] focus-visible:-translate-y-[3px] focus-visible:border-accent focus-visible:shadow-[0_12px_28px_rgb(0_0_0/0.1)] dark:hover:shadow-[0_14px_32px_rgb(0_0_0/0.42)] dark:focus-visible:shadow-[0_14px_32px_rgb(0_0_0/0.42)]'
+        : 'cursor-default border-dashed bg-subtle shadow-none',
+    ]"
   >
-    <div class="friend-card__media" aria-hidden="true">
+    <div class="mb-4 flex size-20 flex-none items-center justify-center" aria-hidden="true">
       <img
         v-if="resolvedAvatar"
-        class="friend-card__avatar"
+        class="friend-card__avatar block h-auto max-h-full w-auto max-w-full rounded-ui object-contain"
         :src="resolvedAvatar"
-        :alt="`${item.name} 图标`"
+        alt=""
         loading="lazy"
+        decoding="async"
         @error="avatarFailed = true"
       />
+      <span
+        v-else
+        class="friend-card__fallback ui-type-section flex size-16 items-center justify-center rounded-ui border border-line bg-subtle font-bold text-accent"
+      >
+        {{ fallbackMonogram }}
+      </span>
     </div>
 
-    <h2 class="friend-card__name ui-type-item">{{ item.name }}</h2>
+    <h2
+      class="friend-card__name ui-type-item m-0 break-words font-bold text-ink transition-colors duration-120"
+      :class="
+        linkState === 'active' ? 'group-hover:text-accent group-focus-visible:text-accent' : ''
+      "
+    >
+      {{ item.name }}
+    </h2>
 
-    <UiText v-if="item.description" level="support" tag="p" class="friend-card__desc">
+    <UiText
+      v-if="item.description"
+      level="support"
+      tag="p"
+      class="friend-card__desc mt-2 mb-0 break-words leading-[1.65] text-muted!"
+    >
       {{ item.description }}
     </UiText>
   </component>
 </template>
-
-<style scoped>
-.friend-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 0;
-  min-height: 15rem;
-  padding: var(--ui-space-6) var(--ui-space-5);
-  color: inherit;
-  text-align: center;
-  text-decoration: none;
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  box-shadow: 0 6px 20px color-mix(in srgb, #000 6%, transparent);
-  transition:
-    border-color var(--ui-motion-base) var(--ui-ease-standard),
-    transform var(--ui-motion-base) var(--ui-ease-standard),
-    box-shadow var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-:global([data-ui-theme='dark']) .friend-card {
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 30%, transparent);
-}
-
-.friend-card--active:hover,
-.friend-card--active:focus-visible {
-  border-color: var(--ui-color-accent);
-  transform: translateY(-3px);
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 10%, transparent);
-}
-
-:global([data-ui-theme='dark']) .friend-card--active:hover,
-:global([data-ui-theme='dark']) .friend-card--active:focus-visible {
-  box-shadow: 0 14px 32px color-mix(in srgb, #000 42%, transparent);
-}
-
-.friend-card:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.friend-card--placeholder {
-  border-style: dashed;
-  background: var(--ui-surface-subtle);
-  box-shadow: none;
-  cursor: default;
-}
-
-.friend-card__media {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 5rem;
-  height: 5rem;
-  margin-bottom: var(--ui-space-4);
-}
-
-.friend-card__avatar {
-  display: block;
-  max-width: 100%;
-  max-height: 100%;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  border-radius: var(--ui-radius);
-}
-
-.friend-card__name {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  font-weight: 700;
-  word-break: break-word;
-  transition: color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.friend-card--active:hover .friend-card__name,
-.friend-card--active:focus-visible .friend-card__name {
-  color: var(--ui-color-accent);
-}
-
-.friend-card__desc {
-  margin: var(--ui-space-2) 0 0;
-  color: var(--ui-color-muted);
-  line-height: 1.65;
-  word-break: break-word;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .friend-card {
-    transition: none;
-    transform: none;
-  }
-}
-</style>

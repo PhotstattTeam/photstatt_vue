@@ -59,12 +59,22 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
   <component
     :is="wrapperComponent"
     v-bind="wrapperAttrs"
-    class="nav-card"
-    :class="`nav-card--${linkKind}`"
+    class="nav-card group flex min-w-0 flex-col overflow-hidden rounded-ui border border-line bg-paper text-inherit no-underline transition-[border-color,transform,box-shadow] duration-180 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transform-none motion-reduce:transition-none"
+    :class="[
+      `nav-card--${linkKind}`,
+      linkKind === 'placeholder'
+        ? 'cursor-default border-dashed bg-subtle'
+        : 'hover:-translate-y-0.5 hover:border-accent hover:shadow-[0_10px_24px_rgb(0_0_0/0.08)] focus-visible:-translate-y-0.5 focus-visible:border-accent focus-visible:shadow-[0_10px_24px_rgb(0_0_0/0.08)] dark:hover:shadow-[0_12px_28px_rgb(0_0_0/0.36)] dark:focus-visible:shadow-[0_12px_28px_rgb(0_0_0/0.36)]',
+    ]"
   >
-    <div class="nav-card__body">
-      <div class="nav-card__top">
-        <UiText level="meta" tag="span" class="nav-card__kind">
+    <div class="flex flex-auto flex-col gap-2 p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <UiText
+          level="meta"
+          tag="span"
+          class="m-0"
+          :class="linkKind === 'placeholder' ? 'text-muted!' : 'text-accent!'"
+        >
           {{ item.pinned ? `${kindLabel} · 置顶` : kindLabel }}
         </UiText>
 
@@ -72,34 +82,50 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
           v-if="item.badge"
           size="small"
           :type="item.badgeType ?? 'default'"
-          class="nav-card__badge"
+          class="flex-none"
         >
           {{ item.badge }}
         </UiTag>
       </div>
 
-      <h3 class="nav-card__title ui-type-item">
+      <h3
+        class="ui-type-item m-0 break-words transition-colors duration-120"
+        :class="
+          linkKind === 'placeholder'
+            ? 'text-muted-strong'
+            : 'text-ink group-hover:text-accent group-focus-visible:text-accent'
+        "
+      >
         {{ item.title }}
       </h3>
 
-      <UiText level="support" tag="p" class="nav-card__desc">
+      <UiText level="support" tag="p" class="m-0 break-words text-muted!">
         {{ item.description }}
       </UiText>
     </div>
 
-    <div class="nav-card__footer">
-      <UiText level="meta" tag="span" class="nav-card__dest">
+    <div
+      class="flex items-center justify-between gap-3 border-t border-line-soft bg-subtle px-4 py-3"
+    >
+      <UiText level="meta" tag="span" class="m-0 min-w-0 truncate text-muted!">
         {{ destination }}
       </UiText>
 
-      <span class="nav-card__action">
-        <UiText level="meta" tag="span" class="nav-card__action-text">
+      <span
+        class="inline-flex flex-none items-center gap-1 text-muted-strong"
+        :class="
+          linkKind !== 'placeholder'
+            ? 'group-hover:text-ink group-focus-visible:text-ink'
+            : ''
+        "
+      >
+        <UiText level="meta" tag="span" class="m-0 text-inherit! transition-colors duration-120">
           {{ actionLabel }}
         </UiText>
 
         <svg
           v-if="linkKind === 'internal'"
-          class="nav-card__icon"
+          class="size-[0.95rem] flex-none text-accent transition-transform duration-180 group-hover:translate-x-[3px] group-focus-visible:translate-x-[3px] motion-reduce:transform-none motion-reduce:transition-none"
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
@@ -112,7 +138,7 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
 
         <svg
           v-else-if="linkKind === 'external'"
-          class="nav-card__icon nav-card__icon--external"
+          class="size-[0.95rem] flex-none text-accent transition-transform duration-180 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-focus-visible:translate-x-0.5 group-focus-visible:-translate-y-0.5 motion-reduce:transform-none motion-reduce:transition-none"
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
@@ -125,7 +151,7 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
 
         <svg
           v-else
-          class="nav-card__icon nav-card__icon--muted"
+          class="size-[0.95rem] flex-none text-muted"
           viewBox="0 0 16 16"
           fill="currentColor"
           aria-hidden="true"
@@ -138,171 +164,3 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
     </div>
   </component>
 </template>
-
-<style scoped>
-.nav-card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  color: inherit;
-  text-decoration: none;
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  overflow: hidden;
-  transition:
-    border-color var(--ui-motion-base) var(--ui-ease-standard),
-    transform var(--ui-motion-base) var(--ui-ease-standard),
-    box-shadow var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.nav-card--internal:hover,
-.nav-card--internal:focus-visible,
-.nav-card--external:hover,
-.nav-card--external:focus-visible {
-  border-color: var(--ui-color-accent);
-  transform: translateY(-2px);
-  box-shadow: 0 10px 24px color-mix(in srgb, #000 8%, transparent);
-}
-
-:global([data-ui-theme='dark']) .nav-card--internal:hover,
-:global([data-ui-theme='dark']) .nav-card--internal:focus-visible,
-:global([data-ui-theme='dark']) .nav-card--external:hover,
-:global([data-ui-theme='dark']) .nav-card--external:focus-visible {
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 36%, transparent);
-}
-
-.nav-card:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.nav-card--placeholder {
-  border-style: dashed;
-  background: var(--ui-surface-subtle);
-  cursor: default;
-}
-
-.nav-card__body {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-4);
-}
-
-.nav-card__top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-2);
-}
-
-.nav-card__kind {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.nav-card--placeholder .nav-card__kind {
-  color: var(--ui-color-muted);
-}
-
-.nav-card__badge {
-  flex: none;
-}
-
-.nav-card__title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  word-break: break-word;
-  transition: color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.nav-card--placeholder .nav-card__title {
-  color: var(--ui-color-muted-strong);
-}
-
-.nav-card--internal:hover .nav-card__title,
-.nav-card--internal:focus-visible .nav-card__title,
-.nav-card--external:hover .nav-card__title,
-.nav-card--external:focus-visible .nav-card__title {
-  color: var(--ui-color-accent);
-}
-
-.nav-card__desc {
-  margin: 0;
-  color: var(--ui-color-muted);
-  word-break: break-word;
-}
-
-.nav-card__footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-3);
-  padding: var(--ui-space-3) var(--ui-space-4);
-  background: var(--ui-surface-subtle);
-  border-top: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.nav-card__dest {
-  min-width: 0;
-  margin: 0;
-  color: var(--ui-color-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.nav-card__action {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--ui-space-1);
-  color: var(--ui-color-muted-strong);
-}
-
-.nav-card__action-text {
-  margin: 0;
-  color: inherit;
-  transition: color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.nav-card__icon {
-  flex: none;
-  width: 0.95rem;
-  height: 0.95rem;
-  color: var(--ui-color-accent);
-  transition: transform var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.nav-card__icon--muted {
-  color: var(--ui-color-muted);
-}
-
-.nav-card--internal:hover .nav-card__action,
-.nav-card--internal:focus-visible .nav-card__action,
-.nav-card--external:hover .nav-card__action,
-.nav-card--external:focus-visible .nav-card__action {
-  color: var(--ui-color-text-on-light);
-}
-
-.nav-card--internal:hover .nav-card__icon,
-.nav-card--internal:focus-visible .nav-card__icon {
-  transform: translateX(3px);
-}
-
-.nav-card--external:hover .nav-card__icon--external,
-.nav-card--external:focus-visible .nav-card__icon--external {
-  transform: translate(2px, -2px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nav-card,
-  .nav-card__icon {
-    transition: none;
-    transform: none;
-  }
-}
-</style>

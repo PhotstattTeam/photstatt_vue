@@ -2,24 +2,22 @@
 //二期接口改造可继续复用本文件工具函数。
 
 import type { FriendLinkItem, FriendLinkState } from '@/types/Friends'
+import { sortPinnedFirst } from '@/utils/storage'
+import { isSafeHttpUrl, isSafeRasterDataImageUrl, isSafeRootRelativePath } from '@/utils/url'
 
 //校验友链地址协议是否为安全外链
 export function isSafeFriendHref(raw?: string): boolean {
-  if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  return /^https?:\/\//i.test(trimmed)
+  return isSafeHttpUrl(raw)
 }
-//仅放行 http 与 https 协议，拦截 javascript 等危险外链
+//仅放行具备非空主机名的 http 与 https 协议，拦截 javascript、空主机名等非法外链
 
 //校验友链图标地址是否安全可用
 export function isSafeFriendAvatar(raw?: string): boolean {
-  if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true
-  return /^(?:https?:\/\/|data:image\/)/i.test(trimmed)
+  return (
+    isSafeRootRelativePath(raw) || isSafeHttpUrl(raw) || isSafeRasterDataImageUrl(raw)
+  )
 }
-//支持站点根路径、外链图片与图片 data URL，防止脚本协议注入
+//支持站点根路径、外链图片与位图 Base64 data URL，拒绝 SVG data URL 与协议相对路径
 
 //解析单条友链的展示状态
 export function resolveFriendLinkState(item: FriendLinkItem): FriendLinkState {
@@ -30,6 +28,6 @@ export function resolveFriendLinkState(item: FriendLinkItem): FriendLinkState {
 
 //按置顶优先顺序稳定排列友链
 export function sortFriendLinks(links: readonly FriendLinkItem[]): FriendLinkItem[] {
-  return [...links].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+  return sortPinnedFirst(links)
 }
 //先拷贝再排序避免改动原数组，同级项严格保留配置文件声明顺序

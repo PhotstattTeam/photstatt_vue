@@ -6,24 +6,23 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { UiButton, UiDivider, UiTag, UiText, UiTitle } from 'photstatt-ui'
 
-import { DOC_ASSETS } from '@/repositories/local-docs-repository'
 import type { DocArticle } from '@/types/Docs'
 import { countArticleWords, type AdjacentDocArticles } from '@/utils/docs'
-import { renderMarkdown } from '@/utils/markdown'
+import { sanitizeDocHtml } from '@/utils/markdown'
 import DocCoverArtwork from './DocCoverArtwork.vue'
+import DocMetaBar from './DocMetaBar.vue'
 
-//声明当前文档、分类、相邻篇、可选预渲染 HTML 与图片资源映射入参
+//声明当前文档、分类、相邻篇与预渲染 HTML 入参
 const props = withDefaults(
   defineProps<{
     article: DocArticle
     categoryLabel: string
     adjacent: AdjacentDocArticles
-    renderedHtml?: string
-    assets?: Readonly<Record<string, string>>
+    renderedHtml: string
+    trustedHtml?: boolean
   }>(),
   {
-    renderedHtml: undefined,
-    assets: () => DOC_ASSETS,
+    trustedHtml: false,
   },
 )
 
@@ -32,77 +31,47 @@ const emit = defineEmits<{
   (e: 'back'): void
 }>()
 
-//派生正文字数、封面角标与净化后的 Markdown HTML
+//派生正文字数、封面角标与安全 HTML（本地已净化结果跳过重复 DOMPurify 解析，外部直出 HTML 仍走统一净化）
 const wordCount = computed(() => countArticleWords(props.article))
 const coverEyebrow = computed(() =>
   props.article.pinned ? `${props.categoryLabel} · 置顶` : props.categoryLabel,
 )
-const resolvedHtml = computed(
-  () =>
-    props.renderedHtml ??
-    renderMarkdown(props.article.content, {
-      sourcePath: props.article.sourcePath,
-      assets: props.assets,
-    }),
+const sanitizedHtml = computed(() =>
+  props.trustedHtml ? props.renderedHtml : sanitizeDocHtml(props.renderedHtml),
 )
 </script>
 
 <template>
-  <article class="doc-reader">
-    <div class="doc-reader__toolbar">
+  <article
+    class="doc-reader flex flex-col gap-5 rounded-ui border border-line bg-paper p-6 max-[640px]:p-4"
+  >
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <UiButton attr-type="button" size="small" secondary @click="emit('back')">
         ← 返回文档列表
       </UiButton>
 
-      <div class="doc-reader__tags">
+      <div class="doc-reader__tags flex flex-wrap items-center gap-2">
         <UiTag size="small" type="info">{{ categoryLabel }}</UiTag>
         <UiTag v-if="article.visibility === 'admin'" size="small" type="warning">仅管理员</UiTag>
         <UiTag v-if="article.pinned" size="small" type="warning">置顶</UiTag>
       </div>
     </div>
 
-    <header class="doc-reader__header">
-      <UiTitle level="page" tag="h1" class="doc-reader__title">
+    <header class="flex flex-col gap-3">
+      <UiTitle level="page" tag="h1" class="doc-reader__title m-0 break-words text-ink!">
         {{ article.title }}
       </UiTitle>
 
-      <div class="doc-reader__meta">
-        <span class="doc-reader__meta-item">
-          <svg
-            class="doc-reader__meta-icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
-          >
-            <rect x="2.25" y="3.25" width="11.5" height="10.5" />
-            <line x1="2.25" y1="6.5" x2="13.75" y2="6.5" />
-            <line x1="5.25" y1="1.75" x2="5.25" y2="4.25" />
-            <line x1="10.75" y1="1.75" x2="10.75" y2="4.25" />
-          </svg>
-          <UiText level="meta" tag="span">发布于 {{ article.publishedAt }}</UiText>
-        </span>
-
-        <span class="doc-reader__meta-item">
-          <svg
-            class="doc-reader__meta-icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            aria-hidden="true"
-          >
-            <line x1="3" y1="3.5" x2="13" y2="3.5" />
-            <line x1="8" y1="3.5" x2="8" y2="13" />
-            <line x1="5.5" y1="13" x2="10.5" y2="13" />
-          </svg>
-          <UiText level="meta" tag="span">约 {{ wordCount }} 字</UiText>
-        </span>
-      </div>
+      <DocMetaBar
+        :published-at="article.publishedAt"
+        :word-count="wordCount"
+        date-prefix="发布于"
+        word-prefix="约"
+        relaxed
+      />
     </header>
 
-    <div class="doc-reader__banner">
+    <div>
       <DocCoverArtwork
         :variant="article.coverVariant"
         :title="article.title"
@@ -112,30 +81,33 @@ const resolvedHtml = computed(
       />
     </div>
 
-    <div class="doc-reader__markdown" v-html="resolvedHtml" />
+    <div
+      class="doc-reader__markdown flex flex-col gap-4 break-words leading-[1.8] text-muted-strong"
+      v-html="sanitizedHtml"
+    />
 
     <UiDivider />
 
-    <nav class="doc-reader__pager" aria-label="相邻文档导航">
+    <nav class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1" aria-label="相邻文档导航">
       <RouterLink
         v-if="adjacent.prev"
         :to="`/docs/${adjacent.prev.slug}`"
-        class="doc-reader__pager-link"
+        class="doc-reader__pager-link flex flex-col gap-1 rounded-ui border border-line bg-subtle px-4 py-3 text-inherit no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
-        <UiText level="meta" tag="span" class="doc-reader__pager-label">← 上一篇</UiText>
-        <UiText level="support" tag="span" class="doc-reader__pager-title">
+        <UiText level="meta" tag="span" class="m-0 text-accent!">← 上一篇</UiText>
+        <UiText level="support" tag="span" class="m-0 break-words text-ink!">
           {{ adjacent.prev.title }}
         </UiText>
       </RouterLink>
-      <div v-else class="doc-reader__pager-placeholder" aria-hidden="true" />
+      <div v-else aria-hidden="true" />
 
       <RouterLink
         v-if="adjacent.next"
         :to="`/docs/${adjacent.next.slug}`"
-        class="doc-reader__pager-link doc-reader__pager-link--next"
+        class="doc-reader__pager-link flex flex-col gap-1 rounded-ui border border-line bg-subtle px-4 py-3 text-right text-inherit no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring max-[640px]:text-left"
       >
-        <UiText level="meta" tag="span" class="doc-reader__pager-label">下一篇 →</UiText>
-        <UiText level="support" tag="span" class="doc-reader__pager-title">
+        <UiText level="meta" tag="span" class="m-0 text-accent!">下一篇 →</UiText>
+        <UiText level="support" tag="span" class="m-0 break-words text-ink!">
           {{ adjacent.next.title }}
         </UiText>
       </RouterLink>
@@ -144,73 +116,7 @@ const resolvedHtml = computed(
 </template>
 
 <style scoped>
-.doc-reader {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-5);
-  padding: var(--ui-space-6);
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-}
-
-.doc-reader__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-3);
-}
-
-.doc-reader__tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2);
-}
-
-.doc-reader__header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-3);
-}
-
-.doc-reader__title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  word-break: break-word;
-}
-
-.doc-reader__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2) var(--ui-space-5);
-}
-
-.doc-reader__meta-item {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ui-space-1);
-  color: var(--ui-color-muted);
-}
-
-.doc-reader__meta-icon {
-  flex: none;
-  width: 0.9rem;
-  height: 0.9rem;
-  color: var(--ui-color-accent);
-}
-
-.doc-reader__markdown {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-4);
-  color: var(--ui-color-muted-strong);
-  line-height: 1.8;
-  word-break: break-word;
-}
-
+/*v-html 渲染的 Markdown 正文排版必须通过 :deep() 定义*/
 .doc-reader__markdown :deep(h1),
 .doc-reader__markdown :deep(h2),
 .doc-reader__markdown :deep(h3),
@@ -299,7 +205,7 @@ const resolvedHtml = computed(
 .doc-reader__markdown :deep(code) {
   padding: 0.125rem 0.375rem;
   color: var(--ui-color-text-on-light);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--ui-font-mono);
   font-size: 0.875em;
   background: var(--ui-surface-subtle);
   border: var(--ui-border-width) solid var(--ui-color-line-soft);
@@ -310,7 +216,7 @@ const resolvedHtml = computed(
   margin: 0;
   padding: var(--ui-space-4);
   color: var(--ui-color-text-on-light);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--ui-font-mono);
   font-size: 0.875rem;
   line-height: 1.65;
   background: var(--ui-surface-subtle);
@@ -330,6 +236,11 @@ const resolvedHtml = computed(
   margin: var(--ui-space-2) 0;
   border: none;
   border-top: var(--ui-border-width) solid var(--ui-color-line);
+}
+
+.doc-reader__markdown :deep(.doc-table-scroll) {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .doc-reader__markdown :deep(table) {
@@ -360,66 +271,5 @@ const resolvedHtml = computed(
   border: var(--ui-border-width) solid var(--ui-color-line);
   border-radius: var(--ui-radius);
   background: var(--ui-surface-subtle);
-}
-
-.doc-reader__pager {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--ui-space-3);
-}
-
-.doc-reader__pager-link {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-  padding: var(--ui-space-3) var(--ui-space-4);
-  color: inherit;
-  text-decoration: none;
-  background: var(--ui-surface-subtle);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  transition:
-    border-color var(--ui-motion-fast) var(--ui-ease-standard),
-    background-color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.doc-reader__pager-link--next {
-  text-align: right;
-}
-
-.doc-reader__pager-link:hover,
-.doc-reader__pager-link:focus-visible {
-  border-color: var(--ui-color-accent);
-  background: var(--ui-surface-hover);
-}
-
-.doc-reader__pager-link:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.doc-reader__pager-label {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.doc-reader__pager-title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  word-break: break-word;
-}
-
-@media (max-width: 640px) {
-  .doc-reader {
-    padding: var(--ui-space-4);
-  }
-
-  .doc-reader__pager {
-    grid-template-columns: 1fr;
-  }
-
-  .doc-reader__pager-link--next {
-    text-align: left;
-  }
 }
 </style>

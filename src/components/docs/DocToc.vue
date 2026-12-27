@@ -1,5 +1,6 @@
 <script setup lang="ts">
 //文章右侧「本页面索引」大纲导航：按标题层级缩进、滚动高亮与点击锚点平滑跳转
+//二期如组件库 UiAnchor 支持 3 级缩进与触底高亮，可直接替换本组件。
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { UiText } from 'photstatt-ui'
@@ -13,34 +14,56 @@ const props = defineProps<{
 
 //吸顶顶栏下方的阅读判定偏移量（像素）
 const SCROLL_ACTIVATION_OFFSET = 120
+const CLICK_LOCK_DURATION_MS = 450
 
-//记录当前激活的标题锚点 ID
+//记录当前激活的标题锚点 ID 与元素缓存
 const activeId = ref('')
 let rafId: number | null = null
+let isUnmounted = false
+let lockNearBottomUntil = 0
+let headingElements = new Map<string, HTMLElement>()
 
-//以当前文章出现的最高标题级别为基准计算相对缩进深度
-const minLevel = computed(() => {
-  if (props.headings.length === 0) return 2
-  return Math.min(...props.headings.map((item) => item.level))
+//以当前文章出现的最高标题级别为基准，预计算每项缩进深度
+const tocItems = computed(() => {
+  if (props.headings.length === 0) return []
+  const minLevel = Math.min(...props.headings.map((item) => item.level))
+  return props.headings.map((heading) => ({
+    ...heading,
+    depth: Math.min(Math.max(heading.level - minLevel, 0), 2),
+  }))
 })
-
-function resolveDepth(level: number): number {
-  return Math.min(Math.max(level - minLevel.value, 0), 2)
-}
 
 //检测系统是否偏好减少动效
 function prefersReducedMotion(): boolean {
-  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+}
+
+//按需解析并缓存标题 DOM 元素；若旧节点未连接（例如 Transition out-in 切换期间）则即时重新探测
+function resolveHeadingElement(id: string): HTMLElement | null {
+  const cached = headingElements.get(id)
+  if (cached && cached.isConnected) return cached
+  if (typeof document === 'undefined') return null
+  const found = document.getElementById(id)
+  if (found) {
+    headingElements.set(id, found)
+  } else {
+    headingElements.delete(id)
+  }
+  return found
 }
 
 //根据视口位置计算当前正在阅读的章节
 function updateActiveHeading(): void {
+  if (isUnmounted) return
   if (props.headings.length === 0) {
     activeId.value = ''
     return
   }
 
-  //页面已滚动到底部时直接高亮最后一项
+  //点击目录项平滑滚动期间暂缓滚动扫描覆盖选中项，避免沿途经过章节一路闪烁
+  const now = Date.now()
+  if (now < lockNearBottomUntil) return
+
   const docEl = document.documentElement
   const nearBottom =
     window.innerHeight + window.scrollY >= docEl.scrollHeight - 24 && window.scrollY > 0
@@ -51,7 +74,7 @@ function updateActiveHeading(): void {
 
   let current = props.headings[0]?.id ?? ''
   for (const heading of props.headings) {
-    const element = document.getElementById(heading.id)
+    const element = resolveHeadingElement(heading.id)
     if (!element) continue
     if (element.getBoundingClientRect().top <= SCROLL_ACTIVATION_OFFSET) {
       current = heading.id
@@ -64,17 +87,21 @@ function updateActiveHeading(): void {
 
 //用 rAF 合并高频滚动事件
 function scheduleScrollSync(): void {
-  if (rafId !== null) return
+  if (isUnmounted || rafId !== null) return
   rafId = window.requestAnimationFrame(() => {
     rafId = null
     updateActiveHeading()
   })
 }
 
-//点击索引项平滑滚动至对应标题锚点
+//点击索引项平滑滚动至对应标题锚点并同步地址栏 hash（保留 Vue Router history.state）
 function handleSelectHeading(heading: MarkdownHeading): void {
   activeId.value = heading.id
-  const target = document.getElementById(heading.id)
+  lockNearBottomUntil = Date.now() + CLICK_LOCK_DURATION_MS
+  if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+    window.history.replaceState(window.history.state, '', `#${encodeURIComponent(heading.id)}`)
+  }
+  const target = resolveHeadingElement(heading.id)
   if (target && typeof target.scrollIntoView === 'function') {
     target.scrollIntoView({
       behavior: prefersReducedMotion() ? 'auto' : 'smooth',
@@ -83,24 +110,35 @@ function handleSelectHeading(heading: MarkdownHeading): void {
   }
 }
 
-//切换文章时重置激活项并等待正文 DOM 挂载后同步位置
+function refresh(): void {
+  headingElements = new Map()
+  updateActiveHeading()
+}
+
+defineExpose({ refresh })
+
+//切换文章时重置缓存与激活项，并在 DOM 更新后同步位置（保留 onMounted 负责首轮挂载定位）
 watch(
   () => props.headings,
   async (nextHeadings) => {
+    headingElements = new Map()
     activeId.value = nextHeadings[0]?.id ?? ''
     await nextTick()
+    if (isUnmounted) return
     updateActiveHeading()
   },
-  { immediate: true },
 )
 
 onMounted(() => {
+  activeId.value = props.headings[0]?.id ?? ''
   window.addEventListener('scroll', scheduleScrollSync, { passive: true })
   window.addEventListener('resize', scheduleScrollSync, { passive: true })
   updateActiveHeading()
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  headingElements.clear()
   window.removeEventListener('scroll', scheduleScrollSync)
   window.removeEventListener('resize', scheduleScrollSync)
   if (rafId !== null) {
@@ -111,11 +149,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <aside v-if="headings.length > 0" class="docs-toc" aria-label="本页面索引">
-    <div class="docs-toc__panel">
-      <div class="docs-toc__header">
+  <aside
+    v-if="headings.length > 0"
+    class="docs-toc sticky top-[calc(var(--ui-space-5)+3.5rem)] w-full self-start"
+    aria-label="本页面索引"
+  >
+    <div
+      class="docs-toc__panel max-h-[calc(100vh-7.5rem)] overflow-y-auto rounded-ui border border-line bg-paper p-4"
+    >
+      <div class="mb-2 flex items-center gap-2 border-b border-line-soft px-2 pb-3">
         <svg
-          class="docs-toc__icon"
+          class="size-4 flex-none text-accent"
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
@@ -129,29 +173,46 @@ onBeforeUnmount(() => {
           <circle cx="2.75" cy="8" r="0.9" fill="currentColor" stroke="none" />
           <circle cx="2.75" cy="12" r="0.9" fill="currentColor" stroke="none" />
         </svg>
-        <UiText level="support" tag="p" class="docs-toc__title">本页面索引</UiText>
+        <UiText level="support" tag="p" class="docs-toc__title m-0 font-semibold text-ink!">
+          本页面索引
+        </UiText>
       </div>
 
-      <nav class="docs-toc__nav" aria-label="章节锚点导航">
-        <ul class="docs-toc__list">
+      <nav aria-label="章节锚点导航">
+        <ul class="m-0 flex list-none flex-col gap-0.5 p-0">
           <li
-            v-for="heading in headings"
+            v-for="heading in tocItems"
             :key="heading.id"
-            class="docs-toc__item"
-            :class="`docs-toc__item--depth-${resolveDepth(heading.level)}`"
+            :class="[
+              `docs-toc__item--depth-${heading.depth}`,
+              heading.depth === 1 ? 'pl-3' : heading.depth === 2 ? 'pl-6' : '',
+            ]"
           >
             <a
               :href="`#${heading.id}`"
-              class="docs-toc__link"
-              :class="{
-                'docs-toc__link--active': activeId === heading.id,
-                'docs-toc__link--top': resolveDepth(heading.level) === 0,
-              }"
+              class="docs-toc__link flex items-start gap-2 rounded-ui p-2 text-[0.85rem] leading-[1.45] no-underline transition-[color,background-color] duration-120 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+              :class="[
+                activeId === heading.id
+                  ? 'docs-toc__link--active font-semibold text-accent!'
+                  : heading.depth === 0
+                    ? 'font-semibold text-muted-strong hover:bg-hover hover:text-ink'
+                    : 'text-muted hover:bg-hover hover:text-ink',
+              ]"
               :aria-current="activeId === heading.id ? 'location' : undefined"
               @click.prevent="handleSelectHeading(heading)"
             >
-              <span class="docs-toc__dot" aria-hidden="true" />
-              <span class="docs-toc__text">{{ heading.text }}</span>
+              <span
+                class="mt-[0.42rem] size-[0.375rem] flex-none rounded-full transition-colors duration-120"
+                :class="
+                  activeId === heading.id
+                    ? 'bg-accent'
+                    : heading.depth === 0
+                      ? 'bg-muted'
+                      : 'bg-line-strong'
+                "
+                aria-hidden="true"
+              />
+              <span class="min-w-0 break-words">{{ heading.text }}</span>
             </a>
           </li>
         </ul>
@@ -161,123 +222,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.docs-toc {
-  position: sticky;
-  top: calc(var(--ui-space-5) + 3.5rem);
-  align-self: start;
-  width: 100%;
-}
-
-.docs-toc__panel {
-  max-height: calc(100vh - 7.5rem);
-  padding: var(--ui-space-4);
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  overflow-y: auto;
-}
-
-.docs-toc__header {
-  display: flex;
-  align-items: center;
-  gap: var(--ui-space-2);
-  padding: 0 var(--ui-space-2) var(--ui-space-3);
-  margin-bottom: var(--ui-space-2);
-  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.docs-toc__icon {
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  color: var(--ui-color-accent);
-}
-
-.docs-toc__title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  font-weight: 600;
-}
-
-.docs-toc__list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.docs-toc__item--depth-1 {
-  padding-left: var(--ui-space-3);
-}
-
-.docs-toc__item--depth-2 {
-  padding-left: var(--ui-space-6);
-}
-
-.docs-toc__link {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-2) var(--ui-space-2);
-  color: var(--ui-color-muted);
-  font-size: 0.85rem;
-  line-height: 1.45;
-  text-decoration: none;
-  border-radius: var(--ui-radius);
-  transition:
-    color var(--ui-motion-fast) var(--ui-ease-standard),
-    background-color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.docs-toc__link--top {
-  color: var(--ui-color-muted-strong);
-  font-weight: 600;
-}
-
-.docs-toc__link:hover {
-  color: var(--ui-color-text-on-light);
-  background: var(--ui-surface-hover);
-}
-
+/*仅保留当前高亮大纲项的 color-mix 背景*/
 .docs-toc__link--active,
 .docs-toc__link--active:hover {
-  color: var(--ui-color-accent);
   background: color-mix(in srgb, var(--ui-color-accent) 12%, transparent);
-  font-weight: 600;
 }
 
 :global([data-ui-theme='dark']) .docs-toc__link--active,
 :global([data-ui-theme='dark']) .docs-toc__link--active:hover {
   background: color-mix(in srgb, var(--ui-color-accent) 20%, transparent);
-}
-
-.docs-toc__link:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: -2px;
-}
-
-.docs-toc__dot {
-  flex: none;
-  width: 0.375rem;
-  height: 0.375rem;
-  margin-top: 0.42rem;
-  border-radius: 50%;
-  background: var(--ui-color-line-strong);
-  transition: background-color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.docs-toc__link--top .docs-toc__dot {
-  background: var(--ui-color-muted);
-}
-
-.docs-toc__link--active .docs-toc__dot {
-  background: var(--ui-color-accent);
-}
-
-.docs-toc__text {
-  min-width: 0;
-  word-break: break-word;
 }
 </style>

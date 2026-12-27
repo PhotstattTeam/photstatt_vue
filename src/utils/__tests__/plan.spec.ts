@@ -7,9 +7,13 @@ import {
   MAX_PLAN_IMAGE_COUNT,
   MAX_PLAN_TAG_COUNT,
   PLAN_STATUSES,
+  type PlanTask,
 } from '../../types/TodoConstant'
 import {
+  applyManualProgress,
   calculateContainedDimensions,
+  calculateTaskProgress,
+  clampPlanProgress,
   collectUniquePlanTags,
   createPlanImageFromUrl,
   getHexColorLuminance,
@@ -18,12 +22,16 @@ import {
   isValidHexColor,
   normalizeHexColor,
   normalizeNote,
+  normalizePlanTaskInputs,
   normalizeTagLabel,
   normalizeTitle,
   PlanImageError,
   processPlanImageFile,
+  resolvePlanProgress,
+  restoreAutoProgress,
   sanitizePlanImages,
   sanitizePlanTags,
+  sanitizePlanTasks,
 } from '../plan'
 
 //验证标题空白折叠与清洗
@@ -221,5 +229,75 @@ describe('plan image processing helpers', () => {
     expect(result.id).toMatch(/^img-/)
     expect(result.name).toBe('demo.png')
     expect(result.src.startsWith('data:image/png;base64,')).toBe(true)
+  })
+})
+
+//验证任务进度自动计算、人工覆盖锁定与任务数组清洗
+describe('plan tasks & progress', () => {
+  const makeTask = (id: string, status: PlanTask['status'], order = 0): PlanTask => ({
+    id,
+    title: `任务 ${id}`,
+    status,
+    order,
+    dueAt: null,
+  })
+
+  it('calculates task completion percentage and returns null when there are no tasks', () => {
+    expect(calculateTaskProgress([])).toBeNull()
+    expect(calculateTaskProgress(undefined)).toBeNull()
+    expect(calculateTaskProgress([makeTask('1', 'todo'), makeTask('2', 'completed')])).toBe(50)
+    expect(
+      calculateTaskProgress([
+        makeTask('1', 'completed'),
+        makeTask('2', 'completed'),
+        makeTask('3', 'in_progress'),
+      ]),
+    ).toBe(67)
+  })
+
+  it('respects manual override lock and recalculates immediately on restoreAutoProgress', () => {
+    const tasks = [makeTask('1', 'completed'), makeTask('2', 'todo')]
+    expect(resolvePlanProgress(tasks, 10, false)).toBe(50)
+
+    const manual = applyManualProgress(82.4)
+    expect(manual).toEqual({ progress: 82, progressManualOverride: true })
+    expect(
+      resolvePlanProgress(
+        [makeTask('1', 'completed'), makeTask('2', 'completed')],
+        manual.progress,
+        manual.progressManualOverride,
+      ),
+    ).toBe(82)
+
+    const restored = restoreAutoProgress(
+      [makeTask('1', 'completed'), makeTask('2', 'completed')],
+      manual.progress,
+    )
+    expect(restored).toEqual({ progress: 100, progressManualOverride: false })
+  })
+
+  it('clamps progress bounds and sanitizes/validates task inputs', () => {
+    expect(clampPlanProgress(-10)).toBe(0)
+    expect(clampPlanProgress(150)).toBe(100)
+    expect(clampPlanProgress(Number.NaN, 30)).toBe(30)
+
+    const sanitized = sanitizePlanTasks([
+      { id: 't2', title: ' 第二个\n任务 ', status: 'completed', order: 2, dueAt: 320_000 },
+      { id: 't1', title: '第一个任务', status: 'bad_status', order: 1, dueAt: null },
+      { id: 't3', title: '   ', status: 'todo', order: 0 },
+    ])
+    expect(sanitized).toEqual([
+      { id: 't1', title: '第一个任务', status: 'todo', order: 0, dueAt: null, assigneeEmail: null },
+      {
+        id: 't2',
+        title: '第二个 任务',
+        status: 'completed',
+        order: 1,
+        dueAt: 300_000,
+        assigneeEmail: null,
+      },
+    ])
+
+    expect(normalizePlanTaskInputs([{ title: '   ', status: 'todo' }]).error).toBeTruthy()
   })
 })

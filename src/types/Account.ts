@@ -23,6 +23,13 @@ export function isSystemRole(value: unknown): value is SystemRole {
 export const PRESET_ADMIN_EMAIL = '575026356@qq.com'
 //二期移除此硬编码常量，改由后端下发用户角色
 
+//根据存储字段与预设管理员邮箱解析有效系统角色
+export function resolveSystemRole(email: string, rawRole: unknown): SystemRole {
+  if (isSystemRole(rawRole)) return rawRole
+  return email === PRESET_ADMIN_EMAIL ? 'admin' : 'user'
+}
+//兼容一期旧版未写入 systemRole 的本地账号与会话记录
+
 //定义用户当前登录会话状态
 export interface Session {
   email: string
@@ -63,3 +70,5 @@ export type AuthErrorCode =
   | 'EMAIL_TAKEN'
   | 'INVALID_CREDENTIALS'
   | 'STORAGE_UNAVAILABLE'
+  | 'SERVICE_UNAVAILABLE'
+  | 'REQUEST_ABORTED'

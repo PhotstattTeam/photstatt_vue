@@ -147,4 +147,43 @@ describe('CaptchaGateService', () => {
     now += 30_001
     expect(reopenedGate.getRateLimitRemainingMs('login', 'alice@example.com')).toBe(0)
   })
+
+  it('retains in-memory failures and locks when localStorage.setItem throws, and rejects cross-purpose challenge reuse', async () => {
+    const now = 200_000
+    const challengeService = new ManifestChallengeService({ manifest: SAMPLE_MANIFEST, now: () => now })
+    const readOnlyStorage: Storage = {
+      length: 0,
+      clear() {},
+      getItem() {
+        return null
+      },
+      key() {
+        return null
+      },
+      removeItem() {},
+      setItem() {
+        throw new Error('QuotaExceededError')
+      },
+    }
+
+    const gate = new CaptchaGateService({
+      challengeService,
+      storage: readOnlyStorage,
+      now: () => now,
+    })
+
+    gate.recordLoginFailure('alice@example.com')
+    gate.recordLoginFailure('alice@example.com')
+    expect(gate.isLoginChallengeRequired('alice@example.com')).toBe(true)
+
+    //为 login 签发的题目不能在 register 场景下通过校验
+    const loginChallenge = await challengeService.createChallenge('login')
+    const answers = challengeService.getDebugAnswer(loginChallenge.id)
+    const crossPurpose = await gate.verifyChallenge(
+      { challengeId: loginChallenge.id, selectedTileIds: answers },
+      { purpose: 'register', email: 'alice@example.com' },
+    )
+    expect(crossPurpose.ok).toBe(false)
+    expect(crossPurpose.reason).toBe('invalid')
+  })
 })

@@ -276,4 +276,57 @@ describe('LocalPlanRepository', () => {
       }),
     ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
   })
+
+  it('drops zero-duration plans after 5-minute flooring and surfaces STORAGE_QUOTA_EXCEEDED on quota overflow', async () => {
+    const repo = new LocalPlanRepository('quota@example.com')
+
+    window.localStorage.setItem(
+      repo.storageKey,
+      JSON.stringify({
+        version: PLANS_STORAGE_VERSION,
+        plans: [
+          {
+            id: 'same-bucket',
+            title: '同 5 分钟桶非法计划',
+            note: '',
+            startAt: ts(10, 1),
+            endAt: ts(10, 4),
+            status: 'not_started',
+            createdAt: 1000,
+            updatedAt: 1000,
+          },
+        ],
+      }),
+    )
+
+    expect(await repo.list()).toEqual([])
+
+    const quotaStorage: Storage = {
+      length: 0,
+      clear() {},
+      getItem() {
+        return null
+      },
+      key() {
+        return null
+      },
+      removeItem() {},
+      setItem() {
+        const err = new Error('quota exceeded')
+        err.name = 'QuotaExceededError'
+        throw err
+      },
+    }
+
+    const quotaRepo = new LocalPlanRepository('quota@example.com', { storage: quotaStorage })
+    await expect(
+      quotaRepo.create({
+        title: '触发配额溢出',
+        note: '',
+        startAt: ts(9, 0),
+        endAt: ts(10, 0),
+        status: 'not_started',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_QUOTA_EXCEEDED' })
+  })
 })

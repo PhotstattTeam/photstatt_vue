@@ -9,6 +9,7 @@ import {
   DEMO_ACCOUNT,
   LocalAccountRepository,
 } from '@/repositories/local-account-repository'
+import type { LocalAccount } from '@/types/Account'
 import { createPasswordSalt, digestPassword } from '@/utils/password'
 import { SESSION_STORAGE_KEY } from '@/utils/session'
 import { AuthError, createAuthStore, useAuthStore } from '../auth'
@@ -332,5 +333,75 @@ describe('AuthStore', () => {
     })
     expect(brokenSessionAuth.isAuthenticated).toBe(false)
     expect(brokenSessionAuth.session).toBeNull()
+  })
+
+  it('does not lock loading when validation fails concurrently and aborts stale async login on logout', async () => {
+    let resolveFind!: (account: LocalAccount | null) => void
+    const salt = createPasswordSalt()
+    const validAccount: LocalAccount = {
+      email: 'alice@example.com',
+      displayName: 'Alice',
+      passwordSalt: salt,
+      passwordDigest: digestPassword('secret12345', salt),
+      createdAt: 1000,
+      systemRole: 'user',
+    }
+
+    const useAsyncAuth = createAuthStore('auth-async-seq-test', {
+      repository: {
+        list: async () => [],
+        findByEmail: () =>
+          new Promise<LocalAccount | null>((resolve) => {
+            resolveFind = resolve
+          }),
+        create: async (account) => account,
+      },
+    })
+    const auth = useAsyncAuth()
+
+    //发起在途异步登录，随后并发触发参数校验失败，不得导致 loading 永久卡死
+    const pendingLogin = auth.login('alice@example.com', 'secret12345')
+    expect(auth.loading).toBe(true)
+
+    await expect(auth.login('bad-email', 'secret12345')).rejects.toMatchObject({
+      code: 'INVALID_EMAIL',
+    })
+    expect(auth.loading).toBe(true)
+
+    resolveFind(validAccount)
+    await pendingLogin
+    expect(auth.loading).toBe(false)
+    expect(auth.isAuthenticated).toBe(true)
+
+    //再次发起异步登录并在返回前调用 logout，过期响应必须抛 REQUEST_ABORTED 且不写回会话
+    auth.logout()
+    const abortedLogin = auth.login('alice@example.com', 'secret12345')
+    auth.logout()
+    resolveFind(validAccount)
+
+    await expect(abortedLogin).rejects.toMatchObject({
+      name: 'AuthError',
+      code: 'REQUEST_ABORTED',
+    })
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.loading).toBe(false)
+
+    //仓储抛出未知异常时映射为 AuthError(SERVICE_UNAVAILABLE)
+    const useBrokenRepoAuth = createAuthStore('auth-broken-repo-login-test', {
+      repository: {
+        list: async () => [],
+        findByEmail: async () => {
+          throw new Error('后端网关超时')
+        },
+        create: async (account) => account,
+      },
+    })
+    await expect(useBrokenRepoAuth().login('alice@example.com', 'secret12345')).rejects.toMatchObject(
+      {
+        name: 'AuthError',
+        code: 'SERVICE_UNAVAILABLE',
+        message: '后端网关超时',
+      },
+    )
   })
 })

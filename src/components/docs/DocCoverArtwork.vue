@@ -2,9 +2,10 @@
 //文档封面渲染组件，支持外图与内置几何封面
 //二期接入对象存储后，直接传入 coverImage 即可。
 
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import type { DocCoverVariant } from '@/types/Docs'
+import { isSafeHttpUrl, isSafeRasterDataImageUrl, isSafeRootRelativePath } from '@/utils/url'
 
 //声明封面组件入参
 const props = withDefaults(
@@ -22,8 +23,16 @@ const props = withDefaults(
   },
 )
 
-//记录外部封面图加载失败状态
+//记录外部封面图加载失败状态，并在组件边界校验外部传入封面协议
 const imageFailed = ref(false)
+const safeCoverImage = computed(() => {
+  const raw = props.coverImage?.trim()
+  if (!raw) return ''
+  if (isSafeHttpUrl(raw) || isSafeRootRelativePath(raw) || isSafeRasterDataImageUrl(raw)) {
+    return raw
+  }
+  return ''
+})
 
 //切换封面地址时重置错误状态
 watch(
@@ -32,26 +41,38 @@ watch(
     imageFailed.value = false
   },
 )
-//图片加载失败时自动回退到网站风格的内置几何封面
+//图片加载失败或地址非法时自动回退到网站风格的内置几何封面
 </script>
 
 <template>
-  <div class="doc-cover" :class="[`doc-cover--${variant}`, { 'doc-cover--banner': banner }]">
+  <div
+    class="relative w-full overflow-hidden bg-subtle"
+    :class="
+      banner
+        ? 'aspect-[21/7] rounded-ui border border-line max-[640px]:aspect-video'
+        : 'aspect-[16/10] border-b border-line-soft'
+    "
+  >
     <img
-      v-if="coverImage && !imageFailed"
-      class="doc-cover__image"
-      :src="coverImage"
+      v-if="safeCoverImage && !imageFailed"
+      class="doc-cover__image block size-full object-cover"
+      :src="safeCoverImage"
       :alt="`${title} 封面`"
       loading="lazy"
+      decoding="async"
       @error="imageFailed = true"
     />
 
-    <div v-else class="doc-cover__art" aria-hidden="true">
-      <div class="doc-cover__grid-bg" />
+    <div
+      v-else
+      class="doc-cover__art relative flex size-full items-center justify-center"
+      aria-hidden="true"
+    >
+      <div class="doc-cover__grid-bg absolute inset-0 opacity-55" />
 
       <svg
         v-if="variant === 'blueprint'"
-        class="doc-cover__svg"
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
         viewBox="0 0 320 200"
         fill="none"
       >
@@ -69,7 +90,7 @@ watch(
 
       <svg
         v-else-if="variant === 'shield'"
-        class="doc-cover__svg"
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
         viewBox="0 0 320 200"
         fill="none"
       >
@@ -86,7 +107,7 @@ watch(
 
       <svg
         v-else-if="variant === 'grid'"
-        class="doc-cover__svg"
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
         viewBox="0 0 320 200"
         fill="none"
       >
@@ -102,7 +123,7 @@ watch(
 
       <svg
         v-else-if="variant === 'timeline'"
-        class="doc-cover__svg"
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
         viewBox="0 0 320 200"
         fill="none"
       >
@@ -118,7 +139,7 @@ watch(
 
       <svg
         v-else-if="variant === 'filter'"
-        class="doc-cover__svg"
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
         viewBox="0 0 320 200"
         fill="none"
       >
@@ -130,7 +151,12 @@ watch(
         <rect x="44" y="148" width="168" height="22" class="doc-cover__stroke" />
       </svg>
 
-      <svg v-else class="doc-cover__svg" viewBox="0 0 320 200" fill="none">
+      <svg
+        v-else
+        class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
+        viewBox="0 0 320 200"
+        fill="none"
+      >
         <line x1="48" y1="160" x2="272" y2="160" class="doc-cover__stroke-strong" />
         <rect x="64" y="106" width="32" height="54" class="doc-cover__stroke" />
         <rect x="114" y="78" width="32" height="82" class="doc-cover__surface-fill" />
@@ -139,77 +165,42 @@ watch(
         <rect x="214" y="92" width="32" height="68" class="doc-cover__stroke" />
         <polyline points="80,96 130,68 180,44 230,82" class="doc-cover__accent-stroke" />
       </svg>
-
-      <span class="doc-cover__badge ui-type-meta">{{ eyebrow }}</span>
     </div>
+
+    <span
+      v-if="eyebrow"
+      class="doc-cover__badge ui-type-meta absolute top-3 left-3 z-[2] border border-line px-2 py-0.5 text-muted-strong!"
+    >
+      {{ eyebrow }}
+    </span>
   </div>
 </template>
 
 <style scoped>
-.doc-cover {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 10;
-  overflow: hidden;
-  background: var(--ui-surface-subtle);
-  border-bottom: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.doc-cover--banner {
-  aspect-ratio: 21 / 7;
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-}
-
-.doc-cover__image {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
+/*仅保留 SVG 封面渐变、点阵背景与矢量线条配色*/
 .doc-cover__art {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--ui-color-accent) 7%, var(--ui-surface-subtle)) 0%,
-      var(--ui-surface-subtle) 58%,
-      var(--ui-color-paper) 100%
-    );
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ui-color-accent) 7%, var(--ui-surface-subtle)) 0%,
+    var(--ui-surface-subtle) 58%,
+    var(--ui-color-paper) 100%
+  );
 }
 
 :global([data-ui-theme='dark']) .doc-cover__art {
-  background:
-    linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--ui-color-accent) 14%, var(--ui-surface-subtle)) 0%,
-      var(--ui-surface-subtle) 60%,
-      var(--ui-color-paper) 100%
-    );
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ui-color-accent) 14%, var(--ui-surface-subtle)) 0%,
+    var(--ui-surface-subtle) 60%,
+    var(--ui-color-paper) 100%
+  );
 }
 
 .doc-cover__grid-bg {
-  position: absolute;
-  inset: 0;
   background-image:
     linear-gradient(to right, var(--ui-color-line-soft) 1px, transparent 1px),
     linear-gradient(to bottom, var(--ui-color-line-soft) 1px, transparent 1px);
   background-size: 24px 24px;
-  opacity: 0.55;
-}
-
-.doc-cover__svg {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  height: 100%;
-  transition: transform var(--ui-motion-base) var(--ui-ease-standard);
 }
 
 .doc-cover__stroke {
@@ -241,19 +232,6 @@ watch(
 }
 
 .doc-cover__badge {
-  position: absolute;
-  top: var(--ui-space-3);
-  left: var(--ui-space-3);
-  z-index: 2;
-  padding: 2px var(--ui-space-2);
-  color: var(--ui-color-muted-strong);
   background: color-mix(in srgb, var(--ui-color-paper) 88%, transparent);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-}
-
-@media (max-width: 640px) {
-  .doc-cover--banner {
-    aspect-ratio: 16 / 9;
-  }
 }
 </style>

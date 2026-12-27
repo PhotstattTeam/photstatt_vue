@@ -20,6 +20,7 @@ const props = withDefaults(
   defineProps<{
     state: StateArtworkKey
     title?: string
+    titleTag?: 'h1' | 'h2' | 'h3'
     description?: string
     eyebrow?: string
     imageSrc?: string
@@ -29,6 +30,7 @@ const props = withDefaults(
   }>(),
   {
     title: undefined,
+    titleTag: 'h2',
     description: undefined,
     eyebrow: undefined,
     imageSrc: undefined,
@@ -38,50 +40,69 @@ const props = withDefaults(
   },
 )
 
-//解析状态默认配置并合并外部覆盖文案
+//解析状态默认配置并合并外部覆盖文案（title 传空字符串可显式隐藏标题，缺省时回退 defaultTitle）
 const artwork = computed(() => getStateArtwork(props.state))
 const resolvedSrc = computed(() => props.imageSrc ?? artwork.value.src)
 const resolvedAlt = computed(() => props.imageAlt ?? artwork.value.alt)
 const resolvedTone = computed<StateArtworkTone>(() => props.tone ?? artwork.value.tone)
+const resolvedTitle = computed(() => props.title ?? artwork.value.defaultTitle)
 const resolvedDescription = computed(() => props.description ?? artwork.value.defaultDescription)
 const isCutout = computed(() => props.spriteMode === 'cutout')
 </script>
 
 <template>
   <div
-    class="state-character"
+    class="state-character group relative flex justify-center rounded-none border border-line bg-subtle"
     :class="[
       `state-character--tone-${resolvedTone}`,
-      isCutout ? 'state-character--cutout' : 'state-character--framed',
+      isCutout
+        ? 'state-character--cutout mt-[2.75rem] overflow-visible px-5 pt-4 pb-6'
+        : 'state-character--framed overflow-hidden px-4 py-7',
     ]"
     role="status"
   >
-    <div class="state-character__glow" aria-hidden="true" />
+    <div
+      class="state-character__glow pointer-events-none absolute inset-0 overflow-hidden"
+      aria-hidden="true"
+    />
 
-    <div class="state-character__stage">
-      <div class="state-character__media">
+    <div class="relative z-[1] flex max-w-[28rem] flex-col items-center gap-4 text-center">
+      <div
+        class="state-character__media relative flex items-center justify-center"
+        :class="
+          isCutout
+            ? '-mt-[3.75rem] flex-col'
+            : 'rounded-tag border border-line bg-paper p-[6px] shadow-[0_10px_24px_rgb(0_0_0/0.08)] dark:shadow-[0_12px_28px_rgb(0_0_0/0.38)]'
+        "
+      >
         <img
-          class="state-character__image"
+          class="state-character__image block"
+          :class="
+            isCutout
+              ? 'h-auto max-h-[11.5rem] w-[11.5rem] object-contain object-bottom transition-transform duration-180 group-hover:-translate-y-0.5 motion-reduce:group-hover:translate-y-0'
+              : 'size-[8.75rem] rounded-ui object-cover'
+          "
           :src="resolvedSrc"
           :alt="resolvedAlt"
           loading="lazy"
+          decoding="async"
         />
       </div>
 
-      <div class="state-character__copy">
-        <UiText v-if="eyebrow" level="meta" tag="p" class="state-character__eyebrow">
+      <div class="flex flex-col items-center gap-2">
+        <UiText v-if="eyebrow" level="meta" tag="p" class="state-character__eyebrow m-0">
           {{ eyebrow }}
         </UiText>
 
-        <UiTitle v-if="title" level="section" tag="h2" class="state-character__title">
-          {{ title }}
+        <UiTitle v-if="resolvedTitle" level="section" :tag="titleTag" class="m-0 text-ink!">
+          {{ resolvedTitle }}
         </UiTitle>
 
-        <UiText level="body" tag="p" class="state-character__desc">
+        <UiText level="body" tag="p" class="m-0 text-muted-strong!">
           {{ resolvedDescription }}
         </UiText>
 
-        <div v-if="$slots.actions" class="state-character__actions">
+        <div v-if="$slots.actions" class="mt-2 flex flex-wrap justify-center gap-2">
           <slot name="actions" />
         </div>
       </div>
@@ -90,22 +111,9 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
 </template>
 
 <style scoped>
+/*仅保留主题柔光变量、径向氛围渐变、破框底线伪元素与立绘投影*/
 .state-character {
   --state-glow-color: var(--ui-color-accent);
-  position: relative;
-  display: flex;
-  justify-content: center;
-  padding: var(--ui-space-7) var(--ui-space-4);
-  overflow: hidden;
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: 0;
-  background: var(--ui-surface-subtle);
-}
-
-.state-character--cutout {
-  overflow: visible;
-  margin-top: 2.75rem;
-  padding: var(--ui-space-4) var(--ui-space-5) var(--ui-space-6);
 }
 
 .state-character--tone-accent {
@@ -121,10 +129,6 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
 }
 
 .state-character__glow {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
   background: radial-gradient(
     ellipse 62% 58% at 50% 24%,
     color-mix(in srgb, var(--state-glow-color) 13%, transparent) 0%,
@@ -142,50 +146,6 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
   );
 }
 
-.state-character__stage {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--ui-space-4);
-  max-width: 28rem;
-  text-align: center;
-}
-
-.state-character__media {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.state-character--framed .state-character__media {
-  padding: 6px;
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-tag-radius, 4px);
-  box-shadow: 0 10px 24px color-mix(in srgb, #000 8%, transparent);
-}
-
-:global([data-ui-theme='dark']) .state-character--framed .state-character__media {
-  box-shadow: 0 12px 28px color-mix(in srgb, #000 38%, transparent);
-}
-
-.state-character--framed .state-character__image {
-  display: block;
-  width: 8.75rem;
-  height: 8.75rem;
-  object-fit: cover;
-  border-radius: 2px;
-}
-
-.state-character--cutout .state-character__media {
-  position: relative;
-  flex-direction: column;
-  margin-top: -3.75rem;
-}
-
 .state-character--cutout .state-character__media::after {
   content: '';
   display: block;
@@ -201,57 +161,14 @@ const isCutout = computed(() => props.spriteMode === 'cutout')
 }
 
 .state-character--cutout .state-character__image {
-  display: block;
-  width: 11.5rem;
-  height: auto;
-  max-height: 11.5rem;
-  object-fit: contain;
-  object-position: bottom center;
-  filter: drop-shadow(0 10px 18px color-mix(in srgb, #000 18%, transparent));
-  transition: transform var(--ui-motion-base) var(--ui-ease-standard);
+  filter: drop-shadow(0 10px 18px color-mix(in srgb, var(--ui-color-ink) 18%, transparent));
 }
 
 :global([data-ui-theme='dark']) .state-character--cutout .state-character__image {
-  filter: drop-shadow(0 12px 24px color-mix(in srgb, #000 48%, transparent));
-}
-
-.state-character--cutout:hover .state-character__image {
-  transform: translateY(-2px);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .state-character--cutout:hover .state-character__image {
-    transform: none;
-  }
-}
-
-.state-character__copy {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--ui-space-2);
+  filter: drop-shadow(0 12px 24px color-mix(in srgb, var(--ui-color-ink) 48%, transparent));
 }
 
 .state-character__eyebrow {
-  margin: 0;
-  color: var(--state-glow-color);
-}
-
-.state-character__title {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-}
-
-.state-character__desc {
-  margin: 0;
-  color: var(--ui-color-muted-strong);
-}
-
-.state-character__actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--ui-space-2);
-  margin-top: var(--ui-space-2);
+  color: var(--state-glow-color) !important;
 }
 </style>

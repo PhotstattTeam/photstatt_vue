@@ -1,4 +1,5 @@
 //人机验证领域类型与服务契约（MVP 本地演示，二期替换为后端 HTTP 实现）
+//UI 组件与 composable 仅依赖本文件声明的接口，切换后端实现时无需改动调用方。
 
 //验证场景标识
 export type ChallengePurpose = 'login' | 'register' | 'password_reset'
@@ -44,7 +45,12 @@ export interface ChallengeSelection {
 }
 
 //判题失败原因枚举
-export type ChallengeFailureReason = 'invalid' | 'expired' | 'rate-limited' | 'unavailable'
+export type ChallengeFailureReason =
+  | 'invalid'
+  | 'expired'
+  | 'rate-limited'
+  | 'unavailable'
+  | 'cancelled'
 
 //底层发题/判题服务的返回结果
 export interface ChallengeResult {
@@ -78,7 +84,7 @@ export class CaptchaPoolError extends Error {
 //发题与判题服务接口（二期换为 HttpChallengeService 时组件与页面不改）
 export interface ChallengeService {
   createChallenge(purpose: ChallengePurpose): Promise<CaptchaChallenge>
-  verify(selection: ChallengeSelection): Promise<ChallengeResult>
+  verify(selection: ChallengeSelection, expectedPurpose?: ChallengePurpose): Promise<ChallengeResult>
   consume(challengeId: string): Promise<void>
   getDebugAnswer?(challengeId: string): string[]
 }

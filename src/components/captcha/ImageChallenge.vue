@@ -66,16 +66,7 @@ const isLoading = computed(() => props.status === 'loading')
 const isVerifying = computed(() => props.status === 'verifying')
 const isRateLimited = computed(() => props.status === 'rate-limited')
 const isInteractive = computed(() => props.status === 'ready' && !props.disabled)
-const isTileDisabled = computed(
-  () =>
-    props.disabled ||
-    props.status === 'loading' ||
-    props.status === 'verifying' ||
-    props.status === 'error' ||
-    props.status === 'expired' ||
-    props.status === 'rate-limited' ||
-    props.status === 'disabled',
-)
+const isTileDisabled = computed(() => !isInteractive.value)
 
 const hasImageLoadError = computed(() => failedTileIds.value.size > 0)
 
@@ -89,7 +80,9 @@ const statusText = computed(() => {
   }
   if (props.status === 'expired') return '当前题目已过期，请点击“换一组”重新获取。'
   if (props.status === 'disabled') return '当前验证暂不可用。'
-  if (props.status === 'error') return props.errorMessage || '题目加载失败，请重试。'
+  if (props.status === 'error') {
+    return props.errorMessage ? '请点击“换一组”重新获取验证题目。' : '题目加载失败，请重试。'
+  }
   if (hasImageLoadError.value) return '部分图片加载失败，可点击“换一组”重新加载。'
   if (selectedCount.value === 0) return '请点击选择所有符合条件的图片。'
   return `已选择 ${selectedCount.value} 张图片，确认后点击验证。`
@@ -117,18 +110,29 @@ function handleSubmit(): void {
 }
 
 function handleRefresh(): void {
-  if (isLoading.value || isVerifying.value || isRateLimited.value || props.disabled) return
+  if (
+    isLoading.value ||
+    isVerifying.value ||
+    isRateLimited.value ||
+    props.disabled ||
+    props.status === 'disabled'
+  ) {
+    return
+  }
   emit('refresh')
 }
 
 function handleReset(): void {
-  if (isLoading.value || isVerifying.value) return
+  if (isLoading.value || isVerifying.value || props.disabled || props.status === 'disabled') return
   emit('reset')
 }
 </script>
 
 <template>
-  <section class="image-challenge" :aria-labelledby="isRateLimited ? undefined : promptId">
+  <section
+    class="flex flex-auto flex-col gap-4"
+    :aria-labelledby="isRateLimited ? undefined : promptId"
+  >
     <UiAlert
       v-if="isRateLimited"
       type="warning"
@@ -148,11 +152,11 @@ function handleReset(): void {
     />
 
     <template v-if="!isRateLimited">
-      <div class="image-challenge__header">
-        <UiText :id="promptId" level="item" tag="p" class="image-challenge__prompt">
+      <div class="flex items-start justify-between gap-3">
+        <UiText :id="promptId" level="item" tag="p" class="m-0 text-ink!">
           {{ prompt || '图像安全验证' }}
         </UiText>
-        <UiText level="meta" tag="span" class="image-challenge__count" aria-hidden="true">
+        <UiText level="meta" tag="span" class="flex-none text-muted!" aria-hidden="true">
           {{ selectedCount }} / {{ tiles.length || 9 }}
         </UiText>
       </div>
@@ -160,7 +164,7 @@ function handleReset(): void {
       <UiSpin :show="isLoading" description="正在准备验证图片...">
         <div
           v-if="tiles.length > 0"
-          class="image-challenge__grid"
+          class="mx-auto grid w-[min(36rem,60vh,100%)] grid-cols-3 gap-3"
           role="group"
           :aria-labelledby="promptId"
           :aria-describedby="statusId"
@@ -169,10 +173,10 @@ function handleReset(): void {
             v-for="tile in tiles"
             :key="tile.id"
             type="button"
-            class="image-challenge__tile"
+            class="image-challenge__tile relative aspect-square cursor-pointer overflow-hidden border border-line bg-paper p-0 transition-[border-color,box-shadow,opacity] duration-120 hover:not-disabled:border-line-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-[0.72] motion-reduce:transition-none"
             :class="{
-              'image-challenge__tile--selected': selectedSet.has(tile.id),
-              'image-challenge__tile--broken': failedTileIds.has(tile.id),
+              'border-accent!': selectedSet.has(tile.id),
+              'border-dashed': failedTileIds.has(tile.id),
             }"
             :aria-label="tile.alt"
             :aria-pressed="selectedSet.has(tile.id)"
@@ -181,19 +185,28 @@ function handleReset(): void {
           >
             <img
               v-if="!failedTileIds.has(tile.id)"
-              class="image-challenge__image"
+              class="image-challenge__image block size-full object-cover"
               :src="tile.src"
               :alt="tile.alt"
               draggable="false"
               @error="handleTileImageError(tile.id)"
             />
-            <span v-else class="image-challenge__fallback">
+            <span
+              v-else
+              class="flex size-full items-center justify-center p-2 text-center text-muted"
+            >
               <UiText level="meta" tag="span">图片加载失败</UiText>
             </span>
 
             <span
               v-if="selectedSet.has(tile.id)"
-              class="image-challenge__check"
+              class="pointer-events-none absolute inset-0 border-2 border-accent"
+              aria-hidden="true"
+            />
+
+            <span
+              v-if="selectedSet.has(tile.id)"
+              class="image-challenge__check absolute right-2 bottom-2 grid size-[1.65rem] place-items-center rounded-ui bg-accent text-sm leading-none font-bold text-on-dark"
               aria-hidden="true"
             >
               ✓
@@ -201,35 +214,44 @@ function handleReset(): void {
           </button>
         </div>
 
-        <div v-else class="image-challenge__grid image-challenge__grid--placeholder" aria-hidden="true">
-          <div v-for="slot in 9" :key="slot" class="image-challenge__tile image-challenge__tile--empty" />
+        <div
+          v-else
+          class="mx-auto grid w-[min(36rem,60vh,100%)] grid-cols-3 gap-3"
+          aria-hidden="true"
+        >
+          <div
+            v-for="slot in 9"
+            :key="slot"
+            class="relative aspect-square cursor-default overflow-hidden border border-line bg-subtle p-0"
+          />
         </div>
       </UiSpin>
     </template>
 
     <p
+      v-if="!isRateLimited"
       :id="statusId"
-      class="image-challenge__status ui-type-support"
-      :class="{
-        'image-challenge__status--error': status === 'error' || hasImageLoadError,
-      }"
-      :role="status === 'error' || isRateLimited ? 'alert' : 'status'"
+      class="ui-type-support m-0 min-h-[1.35em]"
+      :class="status === 'error' || hasImageLoadError ? 'text-danger!' : 'text-muted!'"
+      :role="status === 'error' ? 'alert' : 'status'"
       aria-live="polite"
     >
       {{ statusText }}
     </p>
 
-    <p v-if="errorMessage && status === 'ready'" class="image-challenge__inline-error ui-type-support" role="alert">
+    <p v-if="errorMessage && status === 'ready'" class="ui-type-support m-0 text-danger!" role="alert">
       {{ errorMessage }}
     </p>
 
-    <div class="image-challenge__actions">
+    <div
+      class="mt-auto flex flex-wrap items-center justify-end gap-2 pt-2 max-[480px]:[&>*]:flex-1"
+    >
       <UiButton
         v-if="isRateLimited && showReset"
         attr-type="button"
         size="small"
         secondary
-        :disabled="isLoading || isVerifying"
+        :disabled="isLoading || isVerifying || disabled || status === 'disabled'"
         @click="handleReset"
       >
         重置验证（演示）
@@ -240,7 +262,7 @@ function handleReset(): void {
           attr-type="button"
           size="small"
           secondary
-          :disabled="isLoading || isVerifying || disabled"
+          :disabled="isLoading || isVerifying || disabled || status === 'disabled'"
           @click="handleRefresh"
         >
           换一组
@@ -271,147 +293,3 @@ function handleReset(): void {
     </div>
   </section>
 </template>
-
-<style scoped>
-.image-challenge {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--ui-space-4);
-}
-
-.image-challenge__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--ui-space-3);
-}
-
-.image-challenge__prompt {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-}
-
-.image-challenge__count {
-  flex: none;
-  color: var(--ui-color-muted);
-}
-
-.image-challenge__grid {
-  display: grid;
-  width: min(36rem, 60vh, 100%);
-  margin: 0 auto;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ui-space-3);
-}
-
-.image-challenge__tile {
-  position: relative;
-  aspect-ratio: 1;
-  padding: 0;
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  background: var(--ui-color-paper);
-  cursor: pointer;
-  overflow: hidden;
-  transition:
-    border-color var(--ui-motion-fast) var(--ui-ease-standard),
-    box-shadow var(--ui-motion-fast) var(--ui-ease-standard),
-    opacity var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.image-challenge__tile--empty {
-  cursor: default;
-  background: var(--ui-surface-subtle);
-}
-
-.image-challenge__tile:hover:not(:disabled) {
-  border-color: var(--ui-color-line-strong);
-}
-
-.image-challenge__tile:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-color-accent);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.image-challenge__tile--selected {
-  border-color: var(--ui-color-accent);
-  box-shadow: inset 0 0 0 2px var(--ui-color-accent);
-}
-
-.image-challenge__tile--broken {
-  border-style: dashed;
-}
-
-.image-challenge__tile:disabled {
-  cursor: not-allowed;
-  opacity: 0.72;
-}
-
-.image-challenge__image {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.image-challenge__fallback {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  padding: var(--ui-space-2);
-  color: var(--ui-color-muted);
-  text-align: center;
-}
-
-.image-challenge__check {
-  position: absolute;
-  right: var(--ui-space-2);
-  bottom: var(--ui-space-2);
-  display: grid;
-  width: 1.65rem;
-  height: 1.65rem;
-  place-items: center;
-  border-radius: 2px;
-  background: var(--ui-color-accent);
-  color: var(--ui-color-text-on-dark);
-  font-size: 0.875rem;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.image-challenge__status {
-  min-height: 1.35em;
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.image-challenge__status--error,
-.image-challenge__inline-error {
-  margin: 0;
-  color: var(--ui-color-danger);
-}
-
-.image-challenge__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--ui-space-2);
-  margin-top: auto;
-  padding-top: var(--ui-space-2);
-}
-
-@media (max-width: 480px) {
-  .image-challenge__actions > * {
-    flex: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .image-challenge__tile {
-    transition: none;
-  }
-}
-</style>

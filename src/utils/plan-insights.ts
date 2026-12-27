@@ -7,9 +7,10 @@ import {
   type PersonalPlan,
   type PlanStatus,
 } from '@/types/TodoConstant'
+import { isPendingPlan, sortPlansByStartAt } from './plan'
+import { addLocalDays, getLocalDayStart, ONE_HOUR_MS, overlapsTimeRange } from './time'
 
-//定义排期时长与时间轴默认常量
-const ONE_HOUR_MS = 60 * 60_000
+//定义时间轴默认展示条数常量
 const DEFAULT_TIMELINE_LIMIT = 8
 
 //定义统计快照与明细数据结构
@@ -48,30 +49,6 @@ export interface PlanInsightsSnapshot {
   timelinePlans: PlanInsightItem[]
 }
 
-//按开始与创建时间升序排列计划
-function sortPlansChronologically(plans: readonly PersonalPlan[]): PersonalPlan[] {
-  return [...plans].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt)
-}
-//先浅拷贝再排序，避免改动外部传入数组引发响应式副作用
-
-//计算本地时区当日零点时间戳
-function getLocalDayStart(timestamp: number): number {
-  const date = new Date(timestamp)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-}
-
-//按本地日历天数偏移零点边界
-function addLocalDays(dayStart: number, days: number): number {
-  const date = new Date(dayStart)
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days).getTime()
-}
-//用 Date 日历加减替代固定加 24 小时，避免夏令时切换日出现 23/25 小时偏差
-
-//判断计划是否处于待处理状态
-export function isPendingPlan(plan: Pick<PersonalPlan, 'status'>): boolean {
-  return plan.status === 'not_started' || plan.status === 'in_progress'
-}
-
 //判断计划是否已延期
 export function isPlanOverdue(
   plan: Pick<PersonalPlan, 'endAt' | 'status'>,
@@ -87,12 +64,12 @@ function overlapsRange(
   windowStart: number,
   windowEnd: number,
 ): boolean {
-  return plan.endAt > windowStart && plan.startAt < windowEnd
+  return overlapsTimeRange(plan.startAt, plan.endAt, windowStart, windowEnd)
 }
 //采用半开区间 [windowStart, windowEnd) 判定，刚好落在零点边界不误算重叠
 
 //计算核心汇总计数与完成率
-export function getPlanSummary(plans: readonly PersonalPlan[]): PlanSummary {
+export function getPlanSummary(plans: readonly Pick<PersonalPlan, 'status'>[]): PlanSummary {
   const totalCount = plans.length
   let pendingCount = 0
   let completedCount = 0
@@ -185,17 +162,64 @@ export function getPlanStatusInsights(plans: readonly PersonalPlan[]): PlanStatu
   })
 }
 
-//提取并标注待推进计划列表
+function buildPendingPlansFromSorted(
+  sorted: readonly PersonalPlan[],
+  now: number,
+): PlanInsightItem[] {
+  const items: PlanInsightItem[] = []
+  for (const plan of sorted) {
+    if (!isPendingPlan(plan)) continue
+    items.push({
+      plan,
+      overdue: isPlanOverdue(plan, now),
+    })
+  }
+  return items
+}
+
+function buildTimelinePlansFromSorted(
+  sorted: readonly PersonalPlan[],
+  now: number,
+  limit: number,
+): PlanInsightItem[] {
+  if (sorted.length === 0 || limit <= 0) return []
+
+  if (sorted.length <= limit) {
+    return sorted.map((plan) => ({
+      plan,
+      overdue: isPlanOverdue(plan, now),
+    }))
+  }
+
+  const todayStart = getLocalDayStart(now)
+  const prioritized = sorted.filter((plan) => isPlanOverdue(plan, now) || plan.endAt > todayStart)
+
+  let selected: PersonalPlan[]
+  if (prioritized.length >= limit) {
+    selected = prioritized.slice(0, limit)
+  } else {
+    const prioritizedIds = new Set(prioritized.map((plan) => plan.id))
+    const remaining = sorted.filter((plan) => !prioritizedIds.has(plan.id))
+    const needed = limit - prioritized.length
+    selected = sortPlansByStartAt([...remaining.slice(-needed), ...prioritized])
+  }
+
+  return selected.map((plan) => ({
+    plan,
+    overdue: isPlanOverdue(plan, now),
+  }))
+}
+
+//提取并标注待推进计划列表（先过滤待推进再排序）
 export function getPendingPlans(
   plans: readonly PersonalPlan[],
   now: number = Date.now(),
 ): PlanInsightItem[] {
-  return sortPlansChronologically(plans)
-    .filter((plan) => isPendingPlan(plan))
-    .map((plan) => ({
-      plan,
-      overdue: isPlanOverdue(plan, now),
-    }))
+  const pending = plans.filter((plan) => isPendingPlan(plan))
+  return sortPlansByStartAt(pending).map((plan) => ({
+    plan,
+    overdue: isPlanOverdue(plan, now),
+  }))
 }
 
 //提取近期日程时间轴列表
@@ -205,45 +229,21 @@ export function getTimelinePlans(
   limit: number = DEFAULT_TIMELINE_LIMIT,
 ): PlanInsightItem[] {
   if (plans.length === 0 || limit <= 0) return []
-
-  const sorted = sortPlansChronologically(plans)
-  if (sorted.length <= limit) {
-    return sorted.map((plan) => ({
-      plan,
-      overdue: isPlanOverdue(plan, now),
-    }))
-  }
-
-  const todayStart = getLocalDayStart(now)
-  const prioritized = sorted.filter((plan) => isPlanOverdue(plan, now) || plan.endAt >= todayStart)
-
-  let selected: PersonalPlan[]
-  if (prioritized.length >= limit) {
-    selected = prioritized.slice(0, limit)
-  } else {
-    const prioritizedIds = new Set(prioritized.map((plan) => plan.id))
-    const remaining = sorted.filter((plan) => !prioritizedIds.has(plan.id))
-    const needed = limit - prioritized.length
-    selected = sortPlansChronologically([...remaining.slice(-needed), ...prioritized])
-  }
-
-  return selected.map((plan) => ({
-    plan,
-    overdue: isPlanOverdue(plan, now),
-  }))
+  return buildTimelinePlansFromSorted(sortPlansByStartAt(plans), now, limit)
 }
-//优先保留已延期与今日及之后计划，数量不足时从最近历史记录中回补
+//优先保留已延期与今日（严格晚于当日零点）及之后计划，数量不足时从最近历史记录中回补
 
-//组装数据统计页完整快照
+//组装数据统计页完整快照（单次排序复用）
 export function getPlanInsights(
   plans: readonly PersonalPlan[],
   now: number = Date.now(),
 ): PlanInsightsSnapshot {
+  const sorted = sortPlansByStartAt(plans)
   return {
-    summary: getPlanSummary(plans),
-    time: getPlanTimeInsights(plans, now),
-    statuses: getPlanStatusInsights(plans),
-    pendingPlans: getPendingPlans(plans, now),
-    timelinePlans: getTimelinePlans(plans, now),
+    summary: getPlanSummary(sorted),
+    time: getPlanTimeInsights(sorted, now),
+    statuses: getPlanStatusInsights(sorted),
+    pendingPlans: buildPendingPlansFromSorted(sorted, now),
+    timelinePlans: buildTimelinePlansFromSorted(sorted, now, DEFAULT_TIMELINE_LIMIT),
   }
 }

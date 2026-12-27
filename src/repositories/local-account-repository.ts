@@ -2,30 +2,32 @@
 //二期接入后端认证后整文件删除。
 
 import {
-  isSystemRole,
   PRESET_ADMIN_EMAIL,
+  resolveSystemRole,
   type LocalAccount,
-  type SystemRole,
 } from '@/types/Account'
+import {
+  countCodePoints,
+  isValidEmail,
+  MAX_DISPLAY_NAME_LENGTH,
+  normalizeEmail,
+} from '@/utils/account-rules'
 import { digestPassword } from '@/utils/password'
+import { isPlainRecord, resolveDefaultStorage } from '@/utils/storage'
 import { AccountRepositoryError, type AccountRepository } from './account-repository'
 
-//定义本地账号存储键与字段约束常量
+//定义本地账号存储键与内置演示账号常量
 export const ACCOUNTS_STORAGE_KEY = 'photstatt.phase1.accounts.v1'
 export const ACCOUNTS_STORAGE_VERSION = 1
 
-const MAX_EMAIL_LENGTH = 254
-const MAX_DISPLAY_NAME_LENGTH = 50
-const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-
-//定义内置普通演示账号常量
 const DEMO_ACCOUNT_SALT = '70686f7473746174742d64656d6f2d31'
+export const DEMO_ACCOUNT_PASSWORD = 'demo12345'
 
 export const DEMO_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
   email: 'demo@photstatt.local',
   displayName: '演示用户',
   passwordSalt: DEMO_ACCOUNT_SALT,
-  passwordDigest: digestPassword('demo12345', DEMO_ACCOUNT_SALT),
+  passwordDigest: digestPassword(DEMO_ACCOUNT_PASSWORD, DEMO_ACCOUNT_SALT),
   createdAt: 1763860000000,
   systemRole: 'user',
 })
@@ -56,32 +58,6 @@ export interface LocalAccountRepositoryOptions {
   seedDemo?: boolean
 }
 
-//判断未知值是否为普通对象
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
-//规范化邮箱为去空格小写格式
-function normalizeEmail(raw: string): string {
-  return raw.trim().toLowerCase()
-}
-
-//按码点计算字符串长度
-function charLength(value: string): number {
-  return [...value].length
-}
-
-//校验邮箱长度与基础格式
-function isValidEmail(email: string): boolean {
-  return email.length > 0 && email.length <= MAX_EMAIL_LENGTH && BASIC_EMAIL_PATTERN.test(email)
-}
-
-//按字段与预设邮箱解析账号角色
-function resolveAccountRole(email: string, rawRole: unknown): SystemRole {
-  if (isSystemRole(rawRole)) return rawRole
-  return email === ADMIN_ACCOUNT.email ? 'admin' : 'user'
-}
-
 //拷贝单条账号对象防止外部修改
 function cloneAccount(account: LocalAccount): LocalAccount {
   return { ...account }
@@ -94,7 +70,7 @@ function buildSeedAccounts(): LocalAccount[] {
 
 //校验并转换本地存储中的单条账号数据
 function toValidAccount(value: unknown): LocalAccount | null {
-  if (!isRecord(value)) return null
+  if (!isPlainRecord(value)) return null
 
   const email = typeof value.email === 'string' ? normalizeEmail(value.email) : ''
   const displayName = typeof value.displayName === 'string' ? value.displayName.trim() : ''
@@ -104,8 +80,8 @@ function toValidAccount(value: unknown): LocalAccount | null {
 
   if (
     !isValidEmail(email) ||
-    charLength(displayName) < 1 ||
-    charLength(displayName) > MAX_DISPLAY_NAME_LENGTH ||
+    countCodePoints(displayName) < 1 ||
+    countCodePoints(displayName) > MAX_DISPLAY_NAME_LENGTH ||
     !passwordSalt ||
     !passwordDigest ||
     typeof createdAt !== 'number' ||
@@ -120,16 +96,7 @@ function toValidAccount(value: unknown): LocalAccount | null {
     passwordSalt,
     passwordDigest,
     createdAt,
-    systemRole: resolveAccountRole(email, value.systemRole),
-  }
-}
-
-//安全获取浏览器本地存储对象
-function resolveDefaultStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null
-  } catch {
-    return null
+    systemRole: resolveSystemRole(email, value.systemRole),
   }
 }
 
@@ -209,7 +176,7 @@ export class LocalAccountRepository implements AccountRepository {
     }
 
     if (
-      !isRecord(parsed) ||
+      !isPlainRecord(parsed) ||
       parsed.version !== ACCOUNTS_STORAGE_VERSION ||
       !Array.isArray(parsed.accounts)
     ) {
@@ -259,8 +226,14 @@ export class LocalAccountRepository implements AccountRepository {
     if (!isValidEmail(email)) {
       throw new AccountRepositoryError('VALIDATION_ERROR', '邮箱格式不合法或长度超出限制')
     }
-    if (charLength(displayName) < 1 || charLength(displayName) > MAX_DISPLAY_NAME_LENGTH) {
-      throw new AccountRepositoryError('VALIDATION_ERROR', '显示名长度须为 1–50 个字符')
+    if (
+      countCodePoints(displayName) < 1 ||
+      countCodePoints(displayName) > MAX_DISPLAY_NAME_LENGTH
+    ) {
+      throw new AccountRepositoryError(
+        'VALIDATION_ERROR',
+        `显示名长度须为 1–${MAX_DISPLAY_NAME_LENGTH} 个字符`,
+      )
     }
     if (!account.passwordSalt || !account.passwordDigest) {
       throw new AccountRepositoryError('VALIDATION_ERROR', '账号密码摘要无效')
@@ -283,7 +256,7 @@ export class LocalAccountRepository implements AccountRepository {
       passwordSalt: account.passwordSalt,
       passwordDigest: account.passwordDigest,
       createdAt: account.createdAt,
-      systemRole: resolveAccountRole(email, account.systemRole),
+      systemRole: resolveSystemRole(email, account.systemRole),
     }
 
     this.writeAccounts([...accounts, created])

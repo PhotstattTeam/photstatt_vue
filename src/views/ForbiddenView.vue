@@ -17,12 +17,16 @@ function goHome(): void {
 </script>
 
 <template>
-  <UiPage class="forbidden-page-root">
-    <div class="forbidden-page">
+  <UiPage class="m-0! flex max-w-none! flex-1 flex-col p-0!">
+    <div
+      class="forbidden-page mx-auto flex w-full max-w-[44rem] flex-1 items-center justify-center px-5 pt-6 pb-8"
+    >
       <StateCharacterCard
+        class="w-full"
         state="illegal_action"
         eyebrow="403 / ACCESS DENIED"
         title="暂无访问权限呢喵"
+        title-tag="h1"
         description="当前账号不具备访问该页面的权限，请返回首页或切换具备相应权限的账号(///￣皿￣)○～"
       >
         <template #actions>
@@ -32,28 +36,3 @@ function goHome(): void {
     </div>
   </UiPage>
 </template>
-
-<style scoped>
-.forbidden-page-root {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
-.forbidden-page {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  width: min(44rem, 100%);
-  margin: 0 auto;
-  padding: var(--ui-space-6) var(--ui-space-5) var(--ui-space-8);
-}
-
-.forbidden-page :deep(.state-character) {
-  width: 100%;
-}
-</style>

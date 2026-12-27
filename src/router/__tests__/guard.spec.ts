@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '@/stores/auth'
 import { writeSession } from '@/utils/session'
 import { createAppRouter } from '../index'
-import { resolveSafeRedirect } from '../redirect'
+import { resolveSafeRedirect, withRedirectQuery } from '../redirect'
 
 //构造独立内存路由实例供每条用例使用
 function createTestRouter() {
@@ -27,6 +27,10 @@ describe('resolveSafeRedirect', () => {
   it('rejects external URLs, protocol-relative URLs and auth loops', () => {
     expect(resolveSafeRedirect('https://evil.example.com')).toBe('/')
     expect(resolveSafeRedirect('//evil.example.com/phish')).toBe('/')
+    expect(resolveSafeRedirect('/\\evil.example.com/phish')).toBe('/')
+    expect(resolveSafeRedirect('/login/')).toBe('/')
+    expect(resolveSafeRedirect('/LOGIN?tab=1')).toBe('/')
+    expect(resolveSafeRedirect('/REGISTER/')).toBe('/')
     expect(resolveSafeRedirect('javascript:alert(1)')).toBe('/')
     expect(resolveSafeRedirect('/login')).toBe('/')
     expect(resolveSafeRedirect('/login?redirect=/')).toBe('/')
@@ -38,6 +42,23 @@ describe('resolveSafeRedirect', () => {
     expect(resolveSafeRedirect(undefined)).toBe('/')
     expect(resolveSafeRedirect(null)).toBe('/')
     expect(resolveSafeRedirect('   ')).toBe('/')
+  })
+
+  it('sanitizes redirect queries in withRedirectQuery and supports array query values', () => {
+    expect(withRedirectQuery('/register', '/insights?tab=1')).toEqual({
+      path: '/register',
+      query: { redirect: '/insights?tab=1' },
+    })
+    expect(withRedirectQuery('/register', ['/docs', '/ignored'])).toEqual({
+      path: '/register',
+      query: { redirect: '/docs' },
+    })
+    expect(withRedirectQuery('/register', 'https://evil.example.com')).toEqual({
+      path: '/register',
+    })
+    expect(withRedirectQuery('/register', '/')).toEqual({
+      path: '/register',
+    })
   })
 })
 

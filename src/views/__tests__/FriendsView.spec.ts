@@ -52,9 +52,9 @@ describe('FriendsView.vue', () => {
   it('renders site-styled header and configured friend links by default', async () => {
     const { wrapper } = await mountFriendsView()
 
-    expect(wrapper.find('.friends-eyebrow').text()).toBe('PHOTSTATT / FRIEND LINKS')
-    expect(wrapper.find('.friends-title').text()).toBe('友情链接')
-    expect(wrapper.find('.friends-back').attributes('href')).toBe('/')
+    expect(wrapper.find('.app-page__eyebrow').text()).toBe('PHOTSTATT / FRIEND LINKS')
+    expect(wrapper.find('.app-page__title').text()).toBe('友情链接')
+    expect(wrapper.find('.app-page__back').attributes('href')).toBe('/')
     const demoCard = wrapper.find('a.friend-card--active[href="https://www.xauat.site/"]')
     expect(demoCard.exists()).toBe(true)
     expect(demoCard.find('.friend-card__name').text()).toBe('西安建筑科技大学iOS众创空间俱乐部')

@@ -93,16 +93,17 @@ describe('NavigationView.vue', () => {
     wrapper.unmount()
   })
 
-  it('filters by category tab and keyword, and shows not-found card when unmatched', async () => {
+  it('filters by category button group and keyword, and shows not-found card when unmatched', async () => {
     const { wrapper } = await mountNavigationView({ role: 'user' })
 
-    const extTab = wrapper
-      .findAll('[role="tab"]')
+    const extBtn = wrapper
+      .findAll('[role="group"][aria-label="导航分类筛选"] button')
       .find((node) => node.text().includes('扩展与外链'))
-    expect(extTab).toBeDefined()
+    expect(extBtn).toBeDefined()
+    expect(extBtn!.attributes('aria-pressed')).toBe('false')
 
-    await extTab!.trigger('click')
-    expect(extTab!.attributes('aria-selected')).toBe('true')
+    await extBtn!.trigger('click')
+    expect(extBtn!.attributes('aria-pressed')).toBe('true')
     expect(wrapper.findAll('.nav-card')).toHaveLength(2)
     expect(wrapper.find('.nav-groups').text()).toContain('友情链接')
     expect(wrapper.find('.nav-groups').text()).toContain('API')

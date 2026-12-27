@@ -2,10 +2,10 @@
 //站点导航页面：分类陈列、检索与快捷跳转
 //二期可直接注入后端导航数据源。
 
-import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
-import { UiButton, UiCard, UiEmpty, UiInput, UiPage, UiText, UiTitle } from 'photstatt-ui'
+import { computed, ref, watch } from 'vue'
+import { UiButton, UiCard, UiEmpty, UiInput, UiStatistic, UiText } from 'photstatt-ui'
 
+import AppPage from '@/components/common/AppPage.vue'
 import StateCharacterCard from '@/components/common/StateCharacterCard.vue'
 import NavigationLinkCard from '@/components/navigation/NavigationLinkCard.vue'
 import { NAVIGATION_CATEGORIES, NAVIGATION_LINKS } from '@/content/navigation/links'
@@ -60,7 +60,33 @@ const availableCategories = computed(() =>
 )
 //自动隐藏当前角色下无可见链接的分类标签，避免出现空白筛选按钮
 
-//计算激活筛选态与匹配后的分组列表
+//当前选中分类因切号或数据变更消失时自动重置，避免页面停留在无效分类筛选态
+watch(availableCategories, (categories) => {
+  if (selectedCategoryId.value === null) return
+  if (!categories.some((category) => category.id === selectedCategoryId.value)) {
+    selectedCategoryId.value = null
+  }
+})
+
+watch(
+  () => authStore.currentEmail,
+  (nextEmail, prevEmail) => {
+    if (nextEmail !== prevEmail) {
+      clearFilters()
+    }
+  },
+)
+
+const categoryFilterOptions = computed(() => [
+  { id: null as string | null, label: '全部', count: stats.value.totalCount },
+  ...availableCategories.value.map((category) => ({
+    id: category.id as string | null,
+    label: category.label,
+    count: categoryCounts.value[category.id] ?? 0,
+  })),
+])
+
+//计算激活筛选态与匹配后的分组列表（复用 accessibleLinks 与已排序结果，避免重复过滤排序）
 const isFiltering = computed(() =>
   hasActiveNavigationFilter({
     keyword: searchKeyword.value,
@@ -70,7 +96,7 @@ const isFiltering = computed(() =>
 
 const filteredLinks = computed(() =>
   filterNavigationLinks(
-    props.links,
+    accessibleLinks.value,
     {
       keyword: searchKeyword.value,
       categoryId: selectedCategoryId.value,
@@ -79,7 +105,12 @@ const filteredLinks = computed(() =>
   ),
 )
 
-const groupedLinks = computed(() => groupNavigationLinks(props.categories, filteredLinks.value))
+const groupedLinks = computed(() =>
+  groupNavigationLinks(availableCategories.value, filteredLinks.value, {
+    linksAlreadySorted: true,
+    categoriesAlreadySorted: true,
+  }),
+)
 
 const isSearchEmpty = computed(
   () => accessibleLinks.value.length > 0 && filteredLinks.value.length === 0,
@@ -98,36 +129,33 @@ function clearFilters(): void {
 </script>
 
 <template>
-  <UiPage class="nav-page-root">
-    <div class="nav-page">
-      <header class="nav-header">
-        <div class="nav-header__intro">
-          <UiText level="meta" tag="p" class="nav-eyebrow">PHOTSTATT / SITE NAVIGATION</UiText>
-          <UiTitle level="display" tag="h1" class="nav-title">导航页面</UiTitle>
-          <UiText level="support" tag="p" class="nav-subtitle">
-            汇总站内功能模块与常用外部资源入口，后续维护可直接在配置文件中增删或修改链接。
-          </UiText>
-        </div>
-
-        <div class="nav-header__actions">
-          <RouterLink class="nav-back ui-type-meta" to="/">← 返回个人计划</RouterLink>
-        </div>
-      </header>
-
-      <section class="nav-stats" aria-label="导航入口统计">
-        <div class="nav-stat">
-          <UiText level="meta" tag="span" class="nav-stat__label">全部入口</UiText>
-          <span class="ui-type-section nav-stat__value">{{ stats.totalCount }}</span>
-        </div>
-        <div class="nav-stat">
-          <UiText level="meta" tag="span" class="nav-stat__label">站内页面</UiText>
-          <span class="ui-type-section nav-stat__value">{{ stats.internalCount }}</span>
-        </div>
-        <div class="nav-stat">
-          <UiText level="meta" tag="span" class="nav-stat__label">外部链接</UiText>
-          <span class="ui-type-section nav-stat__value">{{ stats.externalCount }}</span>
-        </div>
-      </section>
+  <AppPage
+    eyebrow="PHOTSTATT / SITE NAVIGATION"
+    title="导航页面"
+    description="汇总站内功能模块与常用外部资源入口，后续维护可直接在配置文件中增删或修改链接。"
+    back-to="/"
+  >
+    <section
+      class="grid gap-3 max-[640px]:grid-cols-1"
+      :class="stats.placeholderCount > 0 ? 'grid-cols-4 max-[900px]:grid-cols-2' : 'grid-cols-3'"
+      aria-label="导航入口统计"
+    >
+      <div class="rounded-ui border border-line bg-panel p-4">
+        <UiStatistic label="全部入口" :value="stats.totalCount" size="small" />
+      </div>
+      <div class="rounded-ui border border-line bg-panel p-4">
+        <UiStatistic label="站内页面" :value="stats.internalCount" size="small" />
+      </div>
+      <div class="rounded-ui border border-line bg-panel p-4">
+        <UiStatistic label="外部链接" :value="stats.externalCount" size="small" />
+      </div>
+      <div
+        v-if="stats.placeholderCount > 0"
+        class="rounded-ui border border-line bg-panel p-4"
+      >
+        <UiStatistic label="筹备中" :value="stats.placeholderCount" size="small" />
+      </div>
+    </section>
 
       <UiCard
         v-if="accessibleLinks.length > 0"
@@ -135,8 +163,12 @@ function clearFilters(): void {
         variant="subtle"
         class="nav-filter-card"
       >
-        <div class="nav-toolbar" role="search" aria-label="导航链接检索">
-          <div class="nav-toolbar__search">
+        <div
+          class="flex flex-wrap items-center gap-3 max-[640px]:flex-col max-[640px]:items-stretch"
+          role="search"
+          aria-label="导航链接检索"
+        >
+          <div class="min-w-0 flex-[1_1_16rem] max-[640px]:w-full max-[640px]:flex-none">
             <UiInput
               v-model="searchKeyword"
               type="search"
@@ -150,39 +182,35 @@ function clearFilters(): void {
             v-if="isFiltering"
             attr-type="button"
             secondary
-            class="nav-toolbar__reset"
+            class="flex-none max-[640px]:w-full"
             @click="clearFilters"
           >
             清空筛选
           </UiButton>
         </div>
 
-        <div class="nav-categories" role="tablist" aria-label="导航分类筛选">
+        <div
+          class="mt-4 flex flex-wrap items-center gap-2 border-t border-line-soft pt-3"
+          role="group"
+          aria-label="导航分类筛选"
+        >
           <button
+            v-for="option in categoryFilterOptions"
+            :key="option.id ?? '__all__'"
             type="button"
-            role="tab"
-            class="nav-category-btn ui-type-support"
-            :class="{ 'nav-category-btn--active': selectedCategoryId === null }"
-            :aria-selected="selectedCategoryId === null"
-            @click="selectCategory(null)"
+            class="ui-type-support inline-flex cursor-pointer items-center gap-2 rounded-ui border border-line bg-paper px-3 py-2 text-muted-strong transition-[color,border-color,background-color] duration-120 hover:border-line-strong hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            :class="{
+              'nav-category-btn--active border-accent! text-ink!': selectedCategoryId === option.id,
+            }"
+            :aria-pressed="selectedCategoryId === option.id"
+            @click="selectCategory(option.id)"
           >
-            <span>全部</span>
-            <span class="nav-category-btn__count ui-type-meta">{{ stats.totalCount }}</span>
-          </button>
-
-          <button
-            v-for="category in availableCategories"
-            :key="category.id"
-            type="button"
-            role="tab"
-            class="nav-category-btn ui-type-support"
-            :class="{ 'nav-category-btn--active': selectedCategoryId === category.id }"
-            :aria-selected="selectedCategoryId === category.id"
-            @click="selectCategory(category.id)"
-          >
-            <span>{{ category.label }}</span>
-            <span class="nav-category-btn__count ui-type-meta">
-              {{ categoryCounts[category.id] ?? 0 }}
+            <span>{{ option.label }}</span>
+            <span
+              class="ui-type-meta"
+              :class="selectedCategoryId === option.id ? 'text-accent' : 'text-muted'"
+            >
+              {{ option.count }}
             </span>
           </button>
         </div>
@@ -194,7 +222,7 @@ function clearFilters(): void {
 
       <UiCard v-else-if="isSearchEmpty" title="检索结果" :popout="true">
         <StateCharacterCard
-          class="nav-search-empty"
+          class="nav-search-empty mt-2"
           state="not_found"
           image-alt="未找到匹配导航入口"
         >
@@ -204,251 +232,38 @@ function clearFilters(): void {
         </StateCharacterCard>
       </UiCard>
 
-      <div v-else class="nav-groups">
+      <div v-else class="nav-groups flex flex-col gap-5">
         <UiCard
           v-for="group in groupedLinks"
           :key="group.category.id"
           :title="group.category.label"
-          class="nav-group-card"
         >
           <template #header-extra>
-            <UiText level="meta" tag="span" class="nav-group-meta">
+            <UiText level="meta" tag="span" class="text-muted!">
               共 {{ group.links.length }} 项
             </UiText>
           </template>
 
-          <UiText level="support" tag="p" class="nav-group-desc">
+          <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
             {{ group.category.description }}
           </UiText>
 
-          <div class="nav-card-grid">
+          <div
+            class="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4 max-[640px]:grid-cols-1"
+          >
             <NavigationLinkCard v-for="item in group.links" :key="item.id" :item="item" />
           </div>
         </UiCard>
       </div>
-    </div>
-  </UiPage>
+  </AppPage>
 </template>
 
 <style scoped>
-.nav-page-root {
-  max-width: none;
-  margin: 0;
-  padding: 0;
-}
-
-.nav-page {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-6);
-  width: min(64rem, 100%);
-  margin: 0 auto;
-  padding: var(--ui-space-6) var(--ui-space-5) var(--ui-space-8);
-}
-
-.nav-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--ui-space-4);
-}
-
-.nav-header__intro {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-2);
-  min-width: 0;
-}
-
-.nav-eyebrow {
-  margin: 0;
-  color: var(--ui-color-accent);
-}
-
-.nav-title {
-  margin: 0;
-}
-
-.nav-subtitle {
-  margin: 0;
-  color: var(--ui-color-muted);
-}
-
-.nav-header__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-3);
-}
-
-.nav-back {
-  display: inline-flex;
-  align-items: center;
-  padding: var(--ui-space-2) var(--ui-space-3);
-  color: var(--ui-color-accent);
-  text-decoration: none;
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  background: var(--ui-surface-subtle);
-  transition:
-    border-color var(--ui-motion-base) var(--ui-ease-standard),
-    background-color var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.nav-back:hover,
-.nav-back:focus-visible {
-  border-color: var(--ui-color-accent);
-  background: var(--ui-surface-hover);
-  text-decoration: underline;
-}
-
-.nav-back:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.nav-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--ui-space-3);
-}
-
-.nav-stat {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-  padding: var(--ui-space-4);
-  background: var(--ui-surface-panel);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-}
-
-.nav-stat__label {
-  color: var(--ui-color-muted);
-}
-
-.nav-stat__value {
-  color: var(--ui-color-text-on-light);
-}
-
-.nav-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-3);
-}
-
-.nav-toolbar__search {
-  flex: 1 1 16rem;
-  min-width: 0;
-}
-
-.nav-toolbar__reset {
-  flex: none;
-}
-
-.nav-categories {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2);
-  margin-top: var(--ui-space-4);
-  padding-top: var(--ui-space-3);
-  border-top: var(--ui-border-width) solid var(--ui-color-line-soft);
-}
-
-.nav-category-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ui-space-2);
-  padding: var(--ui-space-2) var(--ui-space-3);
-  color: var(--ui-color-muted-strong);
-  background: var(--ui-color-paper);
-  border: var(--ui-border-width) solid var(--ui-color-line);
-  border-radius: var(--ui-radius);
-  cursor: pointer;
-  transition:
-    color var(--ui-motion-fast) var(--ui-ease-standard),
-    border-color var(--ui-motion-fast) var(--ui-ease-standard),
-    background-color var(--ui-motion-fast) var(--ui-ease-standard);
-}
-
-.nav-category-btn:hover {
-  color: var(--ui-color-text-on-light);
-  border-color: var(--ui-color-line-strong);
-  background: var(--ui-surface-hover);
-}
-
 .nav-category-btn--active {
-  color: var(--ui-color-text-on-light);
-  border-color: var(--ui-color-accent);
   background: color-mix(in srgb, var(--ui-color-accent) 12%, var(--ui-color-paper));
 }
 
 :global([data-ui-theme='dark']) .nav-category-btn--active {
   background: color-mix(in srgb, var(--ui-color-accent) 20%, var(--ui-color-paper));
-}
-
-.nav-category-btn:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: var(--ui-focus-ring-offset);
-}
-
-.nav-category-btn__count {
-  color: var(--ui-color-muted);
-}
-
-.nav-category-btn--active .nav-category-btn__count {
-  color: var(--ui-color-accent);
-}
-
-.nav-groups {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-5);
-}
-
-.nav-group-meta {
-  color: var(--ui-color-muted);
-}
-
-.nav-group-desc {
-  margin: 0 0 var(--ui-space-4);
-  color: var(--ui-color-muted);
-}
-
-.nav-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
-  gap: var(--ui-space-4);
-}
-
-.nav-search-empty {
-  margin-top: var(--ui-space-2);
-}
-
-@media (max-width: 640px) {
-  .nav-page {
-    padding: var(--ui-space-5) var(--ui-space-4) var(--ui-space-7);
-  }
-
-  .nav-stats {
-    grid-template-columns: 1fr;
-  }
-
-  .nav-toolbar {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .nav-toolbar__search,
-  .nav-toolbar__reset {
-    flex: none;
-    width: 100%;
-  }
-
-  .nav-card-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

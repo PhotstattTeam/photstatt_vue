@@ -10,35 +10,21 @@ import type {
   NavigationLinkKind,
   NavigationStats,
 } from '@/types/Navigation'
-
-//拆解检索关键词为小写词条数组
-function tokenizeKeyword(keyword?: string): string[] {
-  if (!keyword) return []
-  return keyword
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((token) => token.length > 0)
-}
-//按任意空白分词，多词以 AND 关系匹配，口径与计划检索保持一致
+import { sortPinnedFirst } from '@/utils/storage'
+import { tokenizeKeyword } from '@/utils/text'
+import { isSafeHttpUrl, isSafeRootRelativePath } from '@/utils/url'
 
 //校验站内路由路径格式是否合法
 export function isSafeInternalRoute(raw?: string): boolean {
-  if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  return trimmed.startsWith('/') && !trimmed.startsWith('//')
+  return isSafeRootRelativePath(raw)
 }
-//拦截协议相对路径，防止误将外部域名当作站内路由跳转
+//拦截协议相对路径（// 与 /\），防止误将外部域名当作站内路由跳转
 
 //校验外部链接地址协议是否安全
 export function isSafeNavigationHref(raw?: string): boolean {
-  if (typeof raw !== 'string') return false
-  const trimmed = raw.trim()
-  if (!trimmed) return false
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return true
-  return /^https?:\/\//i.test(trimmed)
+  return isSafeRootRelativePath(raw) || isSafeHttpUrl(raw)
 }
-//仅放行 http、https 与单斜杠站内路径，拦截 javascript 等危险协议
+//仅放行具备非空主机名的 http/https 与单斜杠站内路径，拦截危险协议与非法 URL
 
 //解析单条导航链接的展示形态
 export function resolveNavigationLinkKind(item: NavigationLinkItem): NavigationLinkKind {
@@ -95,7 +81,7 @@ export function sortNavigationCategories(
 
 //按置顶优先顺序稳定排列链接
 export function sortNavigationLinks(links: readonly NavigationLinkItem[]): NavigationLinkItem[] {
-  return [...links].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+  return sortPinnedFirst(links)
 }
 //依赖 ES2019 稳定排序特性，同级链接严格保留配置文件中的书写顺序
 
@@ -136,13 +122,19 @@ export function filterNavigationLinks(
 }
 //用换行符拼接多字段生成检索文本，避免相邻字段首尾拼接产生误命中
 
-//将导航链接按分类聚合并过滤空分组
+//将导航链接按分类聚合并过滤空分组（可选跳过已排序输入的二次排序）
 export function groupNavigationLinks(
   categories: readonly NavigationCategory[],
   links: readonly NavigationLinkItem[],
+  options: { linksAlreadySorted?: boolean; categoriesAlreadySorted?: boolean } = {},
 ): NavigationGroup[] {
+  const orderedLinks = options.linksAlreadySorted ? links : sortNavigationLinks(links)
+  const orderedCategories = options.categoriesAlreadySorted
+    ? categories
+    : sortNavigationCategories(categories)
+
   const grouped = new Map<string, NavigationLinkItem[]>()
-  for (const item of sortNavigationLinks(links)) {
+  for (const item of orderedLinks) {
     const bucket = grouped.get(item.categoryId)
     if (bucket) {
       bucket.push(item)
@@ -152,7 +144,7 @@ export function groupNavigationLinks(
   }
 
   const groups: NavigationGroup[] = []
-  for (const category of sortNavigationCategories(categories)) {
+  for (const category of orderedCategories) {
     const categoryLinks = grouped.get(category.id)
     if (categoryLinks && categoryLinks.length > 0) {
       groups.push({

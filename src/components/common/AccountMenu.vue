@@ -60,19 +60,26 @@ function handleShowChange(nextShow: boolean): void {
   menuOpen.value = nextShow
 }
 
-//响应菜单项点击并执行退出登录
-async function handleSelect(key: DropdownKey): Promise<void> {
-  if (key !== 'logout') return
+let loggingOut = false
 
-  authStore.logout()
-  message.info('已退出登录')
-  await router.replace('/login')
+//响应菜单项点击并执行退出登录（防重入，避免慢网加载登录页期间重复触发提示与跳转）
+async function handleSelect(key: DropdownKey): Promise<void> {
+  if (key !== 'logout' || loggingOut || !authStore.isAuthenticated) return
+
+  loggingOut = true
+  try {
+    authStore.logout()
+    message.info('已退出登录')
+    await router.replace('/login')
+  } finally {
+    loggingOut = false
+  }
 }
 //本组件位于 UiMessageProvider 内层，用 replace 防止退出后按后退回跳
 </script>
 
 <template>
-  <div class="account-menu" :class="{ 'account-menu--compact': compact }">
+  <div class="account-menu" :class="compact ? 'account-menu--compact w-auto' : 'w-full'">
     <UiDropdown
       :placement="dropdownPlacement"
       trigger="click"
@@ -84,35 +91,42 @@ async function handleSelect(key: DropdownKey): Promise<void> {
       <template #trigger>
         <button
           type="button"
-          class="account-trigger"
-          :class="{
-            'account-trigger--open': menuOpen,
-            'account-trigger--compact': compact,
-          }"
+          class="account-trigger group flex cursor-pointer items-center justify-between gap-2 border text-left text-ink transition-[background-color,border-color,box-shadow] duration-180 hover:border-line hover:bg-hover hover:shadow-[0_4px_14px_rgb(0_0_0/0.1)] focus-visible:border-line focus-visible:bg-hover focus-visible:shadow-[0_4px_14px_rgb(0_0_0/0.1)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-[0_6px_18px_rgb(0_0_0/0.38)] dark:focus-visible:shadow-[0_6px_18px_rgb(0_0_0/0.38)]"
+          :class="[
+            compact
+              ? 'w-auto border-line bg-subtle px-3 py-1'
+              : 'w-full border-transparent bg-transparent p-3',
+            menuOpen
+              ? 'border-line! bg-hover! shadow-[0_4px_14px_rgb(0_0_0/0.1)] dark:shadow-[0_6px_18px_rgb(0_0_0/0.38)]'
+              : '',
+          ]"
           :aria-label="triggerAriaLabel"
         >
-          <span class="account-trigger__info">
-            <span v-if="!compact" class="account-trigger__top">
-              <UiText level="meta" tag="span" class="account-trigger__label"> 当前账号 </UiText>
-              <UiTag
-                v-if="authStore.isAdmin"
-                size="small"
-                type="warning"
-                class="account-trigger__role"
-              >
+          <span
+            class="flex min-w-0 flex-col gap-1"
+            :class="compact ? 'flex-[0_1_auto]' : 'flex-1'"
+          >
+            <span v-if="!compact" class="flex min-w-0 flex-wrap items-center gap-2">
+              <UiText level="meta" tag="span" class="m-0 break-all text-muted!"> 当前账号 </UiText>
+              <UiTag v-if="authStore.isAdmin" size="small" type="warning" class="flex-none">
                 {{ SYSTEM_ROLE_LABELS.admin }}
               </UiTag>
             </span>
 
-            <span class="account-trigger__name-row">
-              <UiText level="support" tag="span" class="account-trigger__name">
+            <span class="flex min-w-0 flex-wrap items-center gap-2">
+              <UiText
+                level="support"
+                tag="span"
+                class="m-0 text-ink!"
+                :class="compact ? 'whitespace-nowrap' : 'break-words'"
+              >
                 {{ currentUserName }}
               </UiText>
               <UiTag
                 v-if="compact && authStore.isAdmin"
                 size="small"
                 type="warning"
-                class="account-trigger__role"
+                class="flex-none"
               >
                 {{ SYSTEM_ROLE_LABELS.admin }}
               </UiTag>
@@ -122,25 +136,41 @@ async function handleSelect(key: DropdownKey): Promise<void> {
               v-if="!compact && authStore.currentEmail"
               level="meta"
               tag="span"
-              class="account-trigger__email"
+              class="m-0 break-all text-muted!"
             >
               {{ authStore.currentEmail }}
             </UiText>
           </span>
 
           <span
-            class="account-trigger__chevron"
-            :class="{ 'account-trigger__chevron--down': compact }"
+            class="account-trigger__chevron inline-flex size-4 flex-none items-center justify-center text-muted transition-[transform,color] duration-180 group-hover:text-ink group-focus-visible:text-ink"
+            :class="[
+              compact
+                ? 'group-hover:translate-y-px group-focus-visible:translate-y-px'
+                : 'group-hover:translate-x-0.5 group-focus-visible:translate-x-0.5',
+              menuOpen ? (compact ? 'translate-y-px text-ink!' : 'translate-x-0.5 text-ink!') : '',
+            ]"
             aria-hidden="true"
           >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75">
+            <svg
+              class="size-full"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.75"
+            >
               <path
                 v-if="compact"
                 d="M3.5 6L8 10.5L12.5 6"
                 stroke-linecap="square"
                 stroke-linejoin="miter"
               />
-              <path v-else d="M6 3.5L10.5 8L6 12.5" stroke-linecap="square" stroke-linejoin="miter" />
+              <path
+                v-else
+                d="M6 3.5L10.5 8L6 12.5"
+                stroke-linecap="square"
+                stroke-linejoin="miter"
+              />
             </svg>
           </span>
         </button>
@@ -150,14 +180,6 @@ async function handleSelect(key: DropdownKey): Promise<void> {
 </template>
 
 <style scoped>
-.account-menu {
-  width: 100%;
-}
-
-.account-menu--compact {
-  width: auto;
-}
-
 .account-menu :deep(.ui-dropdown-trigger) {
   display: block;
   width: 100%;
@@ -166,122 +188,5 @@ async function handleSelect(key: DropdownKey): Promise<void> {
 .account-menu--compact :deep(.ui-dropdown-trigger) {
   display: inline-flex;
   width: auto;
-}
-
-.account-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--ui-space-2);
-  width: 100%;
-  padding: var(--ui-space-3);
-  color: var(--ui-color-text-on-light);
-  text-align: left;
-  background: transparent;
-  border: var(--ui-border-width) solid transparent;
-  cursor: pointer;
-  transition:
-    background-color var(--ui-motion-base) var(--ui-ease-standard),
-    border-color var(--ui-motion-base) var(--ui-ease-standard),
-    box-shadow var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.account-trigger:hover,
-.account-trigger:focus-visible,
-.account-trigger--open {
-  background: var(--ui-surface-hover);
-  border-color: var(--ui-color-line);
-  box-shadow: 0 4px 14px color-mix(in srgb, #000 10%, transparent);
-}
-
-:global([data-ui-theme='dark']) .account-trigger:hover,
-:global([data-ui-theme='dark']) .account-trigger:focus-visible,
-:global([data-ui-theme='dark']) .account-trigger--open {
-  box-shadow: 0 6px 18px color-mix(in srgb, #000 38%, transparent);
-}
-
-.account-trigger:focus-visible {
-  outline: var(--ui-focus-ring-width) solid var(--ui-focus-ring);
-  outline-offset: -2px;
-}
-
-.account-trigger__info {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ui-space-1);
-  min-width: 0;
-  flex: 1;
-}
-
-.account-trigger__top,
-.account-trigger__name-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2);
-  min-width: 0;
-}
-
-.account-trigger__role {
-  flex: none;
-}
-
-.account-trigger__label,
-.account-trigger__email {
-  margin: 0;
-  color: var(--ui-color-muted);
-  word-break: break-all;
-}
-
-.account-trigger__name {
-  margin: 0;
-  color: var(--ui-color-text-on-light);
-  word-break: break-word;
-}
-
-.account-trigger__chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 1rem;
-  height: 1rem;
-  color: var(--ui-color-muted);
-  transition:
-    transform var(--ui-motion-base) var(--ui-ease-standard),
-    color var(--ui-motion-base) var(--ui-ease-standard);
-}
-
-.account-trigger__chevron svg {
-  width: 100%;
-  height: 100%;
-}
-
-.account-trigger--compact {
-  width: auto;
-  padding: var(--ui-space-1) var(--ui-space-3);
-  border-color: var(--ui-color-line);
-  background: var(--ui-surface-subtle);
-}
-
-.account-trigger--compact .account-trigger__info {
-  flex: 0 1 auto;
-}
-
-.account-trigger--compact .account-trigger__name {
-  white-space: nowrap;
-}
-
-.account-trigger:hover .account-trigger__chevron,
-.account-trigger:focus-visible .account-trigger__chevron,
-.account-trigger--open .account-trigger__chevron {
-  color: var(--ui-color-text-on-light);
-  transform: translateX(2px);
-}
-
-.account-trigger:hover .account-trigger__chevron--down,
-.account-trigger:focus-visible .account-trigger__chevron--down,
-.account-trigger--open .account-trigger__chevron--down {
-  transform: translateY(1px);
 }
 </style>

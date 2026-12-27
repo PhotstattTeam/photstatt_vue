@@ -8,6 +8,7 @@ import {
   renderMarkdown,
   renderMarkdownWithToc,
   resolveDocAssetUrl,
+  sanitizeDocHtml,
   stripMarkdownForWordCount,
 } from '../markdown'
 
@@ -93,6 +94,12 @@ describe('markdown utils', () => {
     expect(resolveDocAssetUrl('/docs/pic.png', { baseUrl: '/app/' })).toBe('/app/docs/pic.png')
     expect(resolveDocAssetUrl('https://example.com/a.png')).toBe('https://example.com/a.png')
     expect(resolveDocAssetUrl('javascript:alert(1)')).toBe('')
+    expect(resolveDocAssetUrl('data:image/svg+xml;base64,PHN2Zz4=')).toBe('')
+    expect(resolveDocAssetUrl('data:text/html,<script>alert(1)</script>')).toBe('')
+    expect(resolveDocAssetUrl('//evil.com/a.png')).toBe('')
+    expect(resolveDocAssetUrl('/\\evil.com/a.png')).toBe('')
+    expect(resolveDocAssetUrl('https://')).toBe('')
+    expect(resolveDocAssetUrl('file:///etc/passwd')).toBe('')
   })
 
   it('renders Markdown to sanitized HTML with resolved images, safe external links and XSS protection', () => {
@@ -114,7 +121,7 @@ describe('markdown utils', () => {
       },
     })
 
-    expect(html).toContain('<h2 id="操作步骤">操作步骤</h2>')
+    expect(html).toContain('<h2 id="doc-heading-操作步骤">操作步骤</h2>')
     expect(html).toContain('src="/built/demo.png"')
     expect(html).toContain('loading="lazy"')
     expect(html).toContain('target="_blank"')
@@ -142,15 +149,135 @@ describe('markdown utils', () => {
     const { html, headings } = renderMarkdownWithToc(markdown)
 
     expect(headings).toEqual([
-      { id: '遇到问题如何求助', text: '遇到问题如何求助', level: 2 },
-      { id: '官方社区', text: '官方社区', level: 3 },
-      { id: '官方社区-2', text: '官方社区', level: 3 },
-      { id: '如何反馈问题', text: '如何反馈问题', level: 2 },
+      { id: 'doc-heading-遇到问题如何求助', text: '遇到问题如何求助', level: 2 },
+      { id: 'doc-heading-官方社区', text: '官方社区', level: 3 },
+      { id: 'doc-heading-官方社区-2', text: '官方社区', level: 3 },
+      { id: 'doc-heading-如何反馈问题', text: '如何反馈问题', level: 2 },
     ])
-    expect(html).toContain('<h2 id="遇到问题如何求助">遇到问题如何求助</h2>')
-    expect(html).toContain('<h3 id="官方社区">官方社区</h3>')
-    expect(html).toContain('<h3 id="官方社区-2">官方社区</h3>')
+    expect(html).toContain('<h2 id="doc-heading-遇到问题如何求助">遇到问题如何求助</h2>')
+    expect(html).toContain('<h3 id="doc-heading-官方社区">官方社区</h3>')
+    expect(html).toContain('<h3 id="doc-heading-官方社区-2">官方社区</h3>')
     expect(html).not.toContain('这只是代码块里的注释，不应进入索引</h3>')
+  })
+
+  it('prefixes heading ids so DOMPurify does not strip DOM-clobbering English headings', () => {
+    const markdown = ['## Title', '## Body', '## Location', '## Submit', '## App'].join('\n\n')
+    const { html, headings } = renderMarkdownWithToc(markdown)
+
+    expect(headings.map((item) => item.id)).toEqual([
+      'doc-heading-title',
+      'doc-heading-body',
+      'doc-heading-location',
+      'doc-heading-submit',
+      'doc-heading-app',
+    ])
+    for (const heading of headings) {
+      expect(html).toContain(`<h2 id="${heading.id}">${heading.text}</h2>`)
+    }
+  })
+
+  it('strips inline YAML comments while preserving quoted hashes and URL fragments', () => {
+    const assets = {
+      '/src/content/docs/assets/cover.png': '/assets/cover.hash.png',
+    }
+
+    const article = parseMarkdownDoc(
+      '/src/content/docs/guides/commented.md',
+      [
+        '---',
+        'title: "C# 开发指南" # 标题注释',
+        "slug: 'csharp-guide' # 自定义 slug",
+        'categoryId: getting_started     # 可选 getting_started | guides',
+        'publishedAt: 2026-12-12         # 发布日期',
+        'visibility: admin               # 仅管理员',
+        'pinned: true                    # 置顶展示',
+        'coverVariant: timeline          # 封面变体',
+        'coverImage: ../assets/cover.png # 相对路径封面',
+        '---',
+        '',
+        '正文内容。',
+      ].join('\n'),
+      { assets },
+    )
+
+    expect(article).toEqual({
+      slug: 'csharp-guide',
+      title: 'C# 开发指南',
+      categoryId: 'getting_started',
+      publishedAt: '2026-12-12',
+      visibility: 'admin',
+      pinned: true,
+      coverImage: '/assets/cover.hash.png',
+      coverVariant: 'timeline',
+      content: '正文内容。',
+      sourcePath: '/src/content/docs/guides/commented.md',
+    })
+
+    const withFragment = parseMarkdownDoc(
+      '/src/content/docs/guides/fragment.md',
+      [
+        '---',
+        'title: 含片段外链',
+        'coverImage: https://example.com/cover.png#v1 # 外链注释',
+        '---',
+        '',
+        '正文。',
+      ].join('\n'),
+    )
+    expect(withFragment?.coverImage).toBe('https://example.com/cover.png#v1')
+  })
+
+  it('handles malformed percent-encoding in image paths without throwing', () => {
+    const assets = {
+      '/src/content/docs/assets/shot.png': '/assets/shot.123.png',
+    }
+
+    expect(() =>
+      resolveDocAssetUrl('./bad%zz.png', {
+        sourcePath: '/src/content/docs/guide.md',
+        assets,
+      }),
+    ).not.toThrow()
+    expect(
+      resolveDocAssetUrl('./bad%zz.png', {
+        sourcePath: '/src/content/docs/guide.md',
+        assets,
+      }),
+    ).toBe('./bad%zz.png')
+
+    const parsed = parseMarkdownDoc(
+      '/src/content/docs/guides/bad-cover.md',
+      ['---', 'title: 异常图片路径', 'coverImage: ./bad%zz.png', '---', '', '![坏图](./100%_done.png)'].join(
+        '\n',
+      ),
+      { assets },
+    )
+    expect(parsed?.coverImage).toBe('./bad%zz.png')
+
+    //markdown-it 会把孤立 % 转为 %25，但两字节十六进制非法 UTF-8 序列（如 %FF）会原样传入 resolveDocAssetUrl
+    const rendered = renderMarkdownWithToc('![坏图](./bad%zz.png)\n\n![残缺编码](./%FF.png)', {
+      sourcePath: '/src/content/docs/guide.md',
+      assets,
+    })
+    expect(rendered.html).toContain('src="./bad%25zz.png"')
+    expect(rendered.html).toContain('src="./%FF.png"')
+  })
+
+  it('guarantees globally unique heading anchor ids even when headings already end with numeric suffixes', () => {
+    const markdown = ['## A', '', '## A-2', '', '## A', '', '## Section 4', '', '## ???'].join('\n')
+    const { html, headings } = renderMarkdownWithToc(markdown)
+
+    expect(headings.map((item) => item.id)).toEqual([
+      'doc-heading-a',
+      'doc-heading-a-2',
+      'doc-heading-a-3',
+      'doc-heading-section-4',
+      'doc-heading-section-5',
+    ])
+    expect(new Set(headings.map((item) => item.id)).size).toBe(headings.length)
+    expect(html).toContain('<h2 id="doc-heading-a">A</h2>')
+    expect(html).toContain('<h2 id="doc-heading-a-2">A-2</h2>')
+    expect(html).toContain('<h2 id="doc-heading-a-3">A</h2>')
   })
 
   it('strips Markdown syntax noise before word counting', () => {
@@ -162,5 +289,23 @@ describe('markdown utils', () => {
     expect(stripped).toContain('标题')
     expect(stripped).toContain('文档')
     expect(stripped).toContain('v1.0')
+  })
+
+  it('blocks backslash protocol-relative URLs, drops empty image tags, and hardens direct HTML via sanitizeDocHtml', () => {
+    expect(resolveDocAssetUrl('\\\\evil.example.com/a.png')).toBe('')
+    expect(renderMarkdown('![坏图](javascript:alert(1))')).not.toContain('<img')
+
+    const sanitized = sanitizeDocHtml(
+      '<a href="https://example.com" target="_blank">ok</a>' +
+        '<a href="//evil.example.com">bad</a>' +
+        '<img src="data:image/svg+xml;base64,PHN2Zz4=">' +
+        '<h2 id="custom-hijack">Title</h2>' +
+        '<h2 id="doc-heading-safe">Safe</h2>',
+    )
+    expect(sanitized).toContain('rel="noopener noreferrer"')
+    expect(sanitized).not.toContain('evil.example.com')
+    expect(sanitized).not.toContain('data:image/svg+xml')
+    expect(sanitized).not.toContain('id="custom-hijack"')
+    expect(sanitized).toContain('id="doc-heading-safe"')
   })
 })
