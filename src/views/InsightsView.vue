@@ -8,11 +8,10 @@ import {
   UiAlert,
   UiButton,
   UiCard,
-  UiDescriptions,
-  UiDescriptionsItem,
   UiEmpty,
   UiFlex,
   UiProgress,
+  UiSkeleton,
   UiSpin,
   UiStatistic,
   UiTag,
@@ -23,17 +22,17 @@ import {
 
 import AppPage from '@/components/common/AppPage.vue'
 import PlanMetaTagList from '@/components/todo/PlanMetaTagList.vue'
+import PlanSourceBadge from '@/components/todo/PlanSourceBadge.vue'
 import { useLiveClock } from '@/composables/use-live-clock'
-import {
-  PLANS_STORAGE_KEY_PREFIX,
-  PLANS_STORAGE_VERSION,
-} from '@/repositories/local-plan-repository'
-import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
-import { PLAN_STATUS_TAG_TYPES, type PlanStatus } from '@/types/TodoConstant'
+import type { PersonalWorkspacePlan, PlanStatus } from '@/types/TodoConstant'
 import {
+  formatPlanProgressSummary,
   getPendingPlans,
+  getPlanGroupInsights,
+  getPlanSourceInsights,
   getPlanStatusInsights,
+  getPlanTaskInsights,
   getPlanTimeInsights,
   getTimelinePlans,
   type PlanInsightItem,
@@ -44,10 +43,9 @@ import {
   resolveUrgencyCardVariant,
   type PlanUrgency,
 } from '@/utils/plan-urgency'
-import { buildScopedStorageKey } from '@/utils/storage'
 import { formatPlanRange } from '@/utils/time'
 
-//定义计划四态对应的进度条与时间轴语义
+//定义计划四态对应的进度条、圆点与时间轴语义
 type ProgressStatus = 'default' | 'success' | 'warning' | 'error'
 type TimelineType = 'default' | 'info' | 'success' | 'warning' | 'error'
 
@@ -58,30 +56,31 @@ const PLAN_STATUS_PROGRESS_STATUS: Record<PlanStatus, ProgressStatus> = {
   cancelled: 'warning',
 }
 
-//初始化认证、计划状态与路由
-const authStore = useAuthStore()
+const PLAN_STATUS_DOT_CLASSES: Record<PlanStatus, string> = {
+  not_started: 'bg-muted/60',
+  in_progress: 'bg-accent',
+  completed: 'bg-success',
+  cancelled: 'bg-muted/40',
+}
+
+//初始化计划状态与路由
 const todoStore = useTodoStore()
 const router = useRouter()
 
 //维护随时间推移与页面重回前台自动刷新的统计基准时间
 const { now: insightsNow } = useLiveClock()
 
-//派生当前账号名与本地存储键
-const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
-
-const storageKey = computed(() =>
-  authStore.currentEmail.trim()
-    ? buildScopedStorageKey(PLANS_STORAGE_KEY_PREFIX, authStore.currentEmail)
-    : '未登录',
-)
-//邮箱去空格并转小写，与本地仓储分键规则保持一致
-
-//拆分与时间无关的汇总/状态分布，模板直接绑定避免被 60 秒时钟连带重算
+//拆分与时间无关的汇总、状态、任务与来源分布，模板直接绑定避免被 60 秒时钟连带重算
 const summary = computed(() => todoStore.summary)
 const statuses = computed(() => getPlanStatusInsights(todoStore.plans))
+const taskInsights = computed(() => getPlanTaskInsights(todoStore.plans))
+const sourceInsights = computed(() => getPlanSourceInsights(todoStore.plans))
 
-//随基准时间更新的时间分布、待推进与时间轴
+//随基准时间更新的时间分布、计划组分布、待推进与时间轴
 const timeInsights = computed(() => getPlanTimeInsights(todoStore.plans, insightsNow.value))
+const groupInsights = computed(() =>
+  getPlanGroupInsights(todoStore.plans, todoStore.groups, insightsNow.value),
+)
 const urgencyCounts = computed(() => countUrgentPlans(todoStore.plans, insightsNow.value))
 const highestUrgency = computed<PlanUrgency>(() => {
   if (urgencyCounts.value.overdueCount > 0) return 'overdue'
@@ -90,12 +89,24 @@ const highestUrgency = computed<PlanUrgency>(() => {
 })
 const urgentCardVariant = computed(() => resolveUrgencyCardVariant(highestUrgency.value))
 
+function resolveGroupLabel(plan: PersonalWorkspacePlan): string | null {
+  if (plan.source === 'project') {
+    const projectName = plan.projectName.trim() || '未命名项目'
+    const subName = plan.subProjectName.trim()
+    return subName ? `${projectName} / ${subName}` : projectName
+  }
+  if (!plan.groupId) return null
+  return todoStore.groupMap.get(plan.groupId)?.name ?? null
+}
+
 const pendingRows = computed(() =>
   getPendingPlans(todoStore.plans, insightsNow.value).map((item) => ({
     ...item,
     deadlineSoon:
       !item.overdue && getPlanUrgency(item.plan, insightsNow.value) === 'deadline_soon',
     formattedRange: formatPlanRange(item.plan.startAt, item.plan.endAt),
+    groupLabel: resolveGroupLabel(item.plan),
+    progressSummary: formatPlanProgressSummary(item.plan),
   })),
 )
 
@@ -106,6 +117,8 @@ const timelineRows = computed(() =>
       !item.overdue && getPlanUrgency(item.plan, insightsNow.value) === 'deadline_soon',
     timelineType: resolveTimelineType(item),
     formattedRange: formatPlanRange(item.plan.startAt, item.plan.endAt),
+    groupLabel: resolveGroupLabel(item.plan),
+    progressSummary: formatPlanProgressSummary(item.plan),
   })),
 )
 
@@ -142,33 +155,51 @@ function goToPlans(): void {
   void router.push('/')
 }
 
-//重新加载当前账号的计划数据
-function reloadPlans(): void {
-  void todoStore.load().catch(() => {})
+//点击统计页计划条目时跳回个人计划主页并打开对应抽屉
+function openPlanOnHome(planId: string): void {
+  todoStore.requestOpenPlan(planId)
+  void router.push('/')
 }
 
-//挂载时加载当前邮箱名下计划：已有数据时后台静默刷新避免切页闪烁
+//重新加载当前账号的计划与计划组数据
+function reloadPlans(): void {
+  void todoStore.load().catch(() => {})
+  void todoStore.loadGroups({ silent: true }).catch(() => {})
+}
+
+//挂载时加载当前邮箱名下计划与计划组：已加载完成时后台静默刷新避免切页闪烁
 onMounted(() => {
-  if (todoStore.plans.length > 0 && !todoStore.loadError) {
+  void todoStore.loadGroups({ silent: true }).catch(() => {})
+  if (todoStore.plansLoaded && !todoStore.loadError) {
     void todoStore.load({ silent: true }).catch(() => {})
     return
   }
-  reloadPlans()
+  void todoStore.load().catch(() => {})
 })
-//防止直接刷新 /insights 时因内存为空误显空态
+//防止直接刷新 /insights 时因内存为空误显空态或缺失计划组名称
 </script>
 
 <template>
   <AppPage eyebrow="PHOTSTATT / PLAN INSIGHTS" title="数据统计" back-to="/">
-    <template #description>
-      当前账号：{{ currentUserName }}
-      <template v-if="authStore.currentEmail && authStore.displayName">
-        （{{ authStore.currentEmail }}）
-      </template>
-      · 与「个人计划」共享实时状态，新增、勾选或删除计划后自动同步。
-    </template>
+    <div
+      v-if="todoStore.loading && todoStore.plans.length === 0"
+      class="flex flex-col gap-4"
+      aria-busy="true"
+      aria-label="正在加载统计数据"
+    >
+      <section class="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-4">
+        <UiCard v-for="n in 4" :key="n" size="small" variant="subtle">
+          <UiSkeleton :rows="2" animated />
+        </UiCard>
+      </section>
+      <div class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1">
+        <UiCard v-for="n in 2" :key="n">
+          <UiSkeleton :rows="4" animated title />
+        </UiCard>
+      </div>
+    </div>
 
-    <UiSpin :show="todoStore.loading" description="正在加载统计数据...">
+    <UiSpin v-else :show="todoStore.loading" description="正在加载统计数据...">
         <div v-if="!todoStore.loading && todoStore.loadError" class="flex flex-col gap-3">
           <UiAlert type="error" title="统计数据加载失败" :description="todoStore.loadError" />
           <div>
@@ -201,15 +232,31 @@ onMounted(() => {
             </UiCard>
           </section>
 
+          <div class="flex flex-col gap-2 rounded-ui border border-line bg-panel px-4 py-3">
+            <UiProgress
+              :percentage="summary.completionRate"
+              :status="completionProgressStatus"
+              label="整体完成进度"
+            />
+            <UiText
+              v-if="summary.totalCount > 0"
+              tag="p"
+              level="meta"
+              class="m-0 text-muted! tabular-nums"
+            >
+              已完成 {{ summary.completedCount }} · 待处理 {{ summary.pendingCount }} · 已取消
+              {{ summary.cancelledCount }}
+              <template v-if="timeInsights.overdueCount > 0">
+                · 已延期 {{ timeInsights.overdueCount }}
+              </template>
+            </UiText>
+          </div>
+
           <section
             class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1"
             aria-label="时间分布与状态分布"
           >
             <UiCard title="时间分布" :variant="urgentCardVariant">
-              <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
-                已延期仅统计未开始与进行中且已过结束时间的计划；24 小时内临近截止会以橙色提醒；今日与未来 7 天按时间段重叠统计；累计排期不含已取消计划。
-              </UiText>
-
               <div class="grid grid-cols-2 gap-3 max-[520px]:grid-cols-1">
                 <div
                   class="flex flex-col justify-between gap-2 rounded-ui border border-line bg-subtle p-3"
@@ -240,7 +287,7 @@ onMounted(() => {
                       v-if="timeInsights.overdueCount > 0"
                       level="meta"
                       tag="span"
-                      class="text-danger!"
+                      class="text-danger! tabular-nums"
                     >
                       共 {{ timeInsights.overdueCount }} 条超时未完成
                     </UiText>
@@ -258,9 +305,6 @@ onMounted(() => {
                     :value="timeInsights.todayCount"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="text-muted!">
-                    与本地今天存在重叠
-                  </UiText>
                 </div>
 
                 <div
@@ -271,9 +315,6 @@ onMounted(() => {
                     :value="timeInsights.nextSevenDaysCount"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="text-muted!">
-                    含今天共 7 日排期
-                  </UiText>
                 </div>
 
                 <div
@@ -286,18 +327,11 @@ onMounted(() => {
                     suffix="小时"
                     size="small"
                   />
-                  <UiText level="meta" tag="span" class="text-muted!">
-                    非已取消计划累计
-                  </UiText>
                 </div>
               </div>
             </UiCard>
 
             <UiCard title="状态分布">
-              <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
-                按个人计划四态（未开始 / 进行中 / 已完成 / 已取消）统计数量与占比。
-              </UiText>
-
               <div class="flex flex-col gap-3">
                 <div
                   v-for="item in statuses"
@@ -305,12 +339,22 @@ onMounted(() => {
                   class="insights__status-row flex flex-col gap-2"
                 >
                   <div class="flex items-center justify-between gap-3">
-                    <UiTag :type="PLAN_STATUS_TAG_TYPES[item.status]" size="small">
-                      {{ item.label }}
-                    </UiTag>
-                    <UiText level="meta" tag="span" class="text-muted!">
-                      {{ item.count }} 条 · {{ item.percentage }}%
-                    </UiText>
+                    <span class="ui-type-support inline-flex items-center gap-2 text-ink!">
+                      <span
+                        class="size-2 rounded-full"
+                        :class="PLAN_STATUS_DOT_CLASSES[item.status]"
+                        aria-hidden="true"
+                      />
+                      <span>{{ item.label }}</span>
+                    </span>
+                    <div class="grid min-w-[6.75rem] grid-cols-[1fr_3rem] items-center gap-2 text-right tabular-nums">
+                      <UiText level="meta" tag="span" class="text-muted!">
+                        {{ item.count }} 条
+                      </UiText>
+                      <UiText level="meta" tag="span" class="text-muted-strong!">
+                        {{ item.percentage }}%
+                      </UiText>
+                    </div>
                   </div>
                   <UiProgress
                     :percentage="item.percentage"
@@ -324,79 +368,161 @@ onMounted(() => {
 
           <section
             class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1"
-            aria-label="进度、存储与日程明细"
+            aria-label="计划组、子任务与来源分布"
           >
-            <UiCard title="整体完成进度">
-              <UiFlex vertical :size="12">
-                <UiProgress
-                  :percentage="summary.completionRate"
-                  :status="completionProgressStatus"
-                  label="已完成计划占比"
-                />
-                <UiText
-                  v-if="summary.totalCount === 0"
-                  tag="p"
-                  level="support"
-                  class="m-0 text-muted-strong!"
+            <UiCard title="计划组分布" class="insights__group-card">
+              <template #header-extra>
+                <UiText level="meta" tag="span" class="text-muted! tabular-nums">
+                  共 {{ groupInsights.length }} 组
+                </UiText>
+              </template>
+
+              <div v-if="groupInsights.length > 0" class="flex flex-col gap-3">
+                <div
+                  v-for="group in groupInsights"
+                  :key="group.id"
+                  class="insights__group-row flex flex-col gap-2 rounded-ui border border-line-soft bg-subtle/50 p-3"
                 >
-                  当前还没有个人计划，前往「个人计划」新建第一条日程后即可在此查看进度汇总。
-                </UiText>
-                <UiText v-else tag="p" level="support" class="m-0 text-muted-strong!">
-                  共 {{ summary.totalCount }} 条计划：已完成
-                  {{ summary.completedCount }} 条、待处理
-                  {{ summary.pendingCount }} 条、已取消
-                  {{ summary.cancelledCount }} 条
-                  <template v-if="timeInsights.overdueCount > 0">
-                    ，其中 {{ timeInsights.overdueCount }} 条已延期，建议优先处理。
-                  </template>
-                  <template v-else>，当前推进节奏正常。</template>
-                </UiText>
-              </UiFlex>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <UiText level="item" tag="span" class="text-ink!">{{ group.label }}</UiText>
+                      <span
+                        v-if="group.kind === 'project'"
+                        class="ui-type-meta rounded-tag border border-accent/50 bg-accent/10 px-1.5 py-0.5 text-accent!"
+                      >
+                        项目聚合
+                      </span>
+                      <UiTag v-if="group.overdueCount > 0" type="error" size="small">
+                        逾期 {{ group.overdueCount }}
+                      </UiTag>
+                    </div>
+                    <UiText level="meta" tag="span" class="text-right text-muted! tabular-nums">
+                      {{ group.totalCount }} 条（{{ group.sharePercentage }}%）· 完成率
+                      {{ group.completionRate }}%
+                    </UiText>
+                  </div>
+                  <UiProgress
+                    :percentage="group.completionRate"
+                    :status="
+                      group.totalCount > 0 && group.completionRate === 100
+                        ? 'success'
+                        : group.overdueCount > 0
+                          ? 'warning'
+                          : 'default'
+                    "
+                    :show-indicator="false"
+                  />
+                </div>
+              </div>
+
+              <UiText v-else level="support" tag="p" class="m-0 text-muted!">
+                暂无计划组数据，在「个人计划」中新建后即可查看分布。
+              </UiText>
             </UiCard>
 
-            <UiCard title="当前账号与本地存储" class="insights__storage-card">
-              <UiDescriptions :column="2" bordered>
-                <UiDescriptionsItem
-                  label="当前登录邮箱"
-                  :value="authStore.currentEmail || '未登录'"
-                  :span="2"
-                />
-                <UiDescriptionsItem label="本地存储键" :value="storageKey" :span="2" />
-                <UiDescriptionsItem label="数据隔离方式" value="按登录邮箱分键隔离" />
-                <UiDescriptionsItem
-                  label="Schema 版本"
-                  :value="`v${PLANS_STORAGE_VERSION}`"
-                />
-                <UiDescriptionsItem label="计划总数" :value="summary.totalCount" />
-                <UiDescriptionsItem label="已延期数" :value="timeInsights.overdueCount" />
-              </UiDescriptions>
-            </UiCard>
+            <UiCard title="子任务与来源分布" class="insights__task-source-card">
+              <div class="flex flex-col gap-5">
+                <div class="flex flex-col gap-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <UiText level="item" tag="span" class="text-ink!">子任务完成汇总</UiText>
+                    <UiText level="meta" tag="span" class="text-muted! tabular-nums">
+                      平均计划进度 {{ taskInsights.averagePlanProgress }}%
+                      <template v-if="taskInsights.manualOverrideCount > 0">
+                        · 手动覆盖 {{ taskInsights.manualOverrideCount }} 条
+                      </template>
+                    </UiText>
+                  </div>
 
+                  <div class="grid grid-cols-4 gap-2 max-[520px]:grid-cols-2">
+                    <div class="rounded-ui border border-line-soft bg-subtle p-2.5">
+                      <UiStatistic label="任务总数" :value="taskInsights.totalTasks" size="small" />
+                    </div>
+                    <div class="rounded-ui border border-line-soft bg-subtle p-2.5">
+                      <UiStatistic label="已完成任务" :value="taskInsights.completedTasks" size="small" />
+                    </div>
+                    <div class="rounded-ui border border-line-soft bg-subtle p-2.5">
+                      <UiStatistic label="进行中任务" :value="taskInsights.inProgressTasks" size="small" />
+                    </div>
+                    <div class="rounded-ui border border-line-soft bg-subtle p-2.5">
+                      <UiStatistic label="待办任务" :value="taskInsights.todoTasks" size="small" />
+                    </div>
+                  </div>
+
+                  <UiProgress
+                    :percentage="taskInsights.taskCompletionRate"
+                    :status="
+                      taskInsights.totalTasks > 0 && taskInsights.taskCompletionRate === 100
+                        ? 'success'
+                        : 'default'
+                    "
+                    label="子任务整体完成率"
+                  />
+                </div>
+
+                <div class="flex flex-col gap-3 border-t border-line-soft pt-4">
+                  <UiText level="item" tag="span" class="text-ink!">计划来源分布</UiText>
+                  <div
+                    v-for="item in sourceInsights"
+                    :key="item.source"
+                    class="insights__source-row flex flex-col gap-2"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <PlanSourceBadge :source="item.source" />
+                      <UiText level="meta" tag="span" class="text-right text-muted! tabular-nums">
+                        {{ item.count }} 条（{{ item.percentage }}%）· 完成率
+                        {{ item.completionRate }}%
+                      </UiText>
+                    </div>
+                    <UiProgress
+                      :percentage="item.percentage"
+                      :status="item.source === 'project' ? 'default' : 'success'"
+                      :show-indicator="false"
+                    />
+                  </div>
+                </div>
+              </div>
+            </UiCard>
+          </section>
+
+          <section
+            class="grid grid-cols-2 gap-4 max-[800px]:grid-cols-1"
+            aria-label="待推进与日程明细"
+          >
             <UiCard
               title="待推进计划"
               class="col-span-full max-[800px]:col-auto"
               :variant="urgentCardVariant"
             >
               <template #header-extra>
-                <UiText level="meta" tag="span" class="text-muted!">
+                <UiText level="meta" tag="span" class="text-muted! tabular-nums">
                   按开始时间升序 · 共 {{ pendingRows.length }} 条
                 </UiText>
               </template>
 
-              <UiFlex v-if="pendingRows.length > 0" vertical :size="0">
-                <div
+              <UiFlex v-if="pendingRows.length > 0" vertical :size="10">
+                <button
                   v-for="item in pendingRows"
                   :key="item.plan.id"
-                  class="flex flex-col gap-1 border-b border-line-soft py-3 first:pt-0 last:border-b-0 last:pb-0"
-                  :class="{
-                    'border-l-4 border-l-danger pl-3': item.overdue,
-                    'border-l-4 border-l-warning pl-3': item.deadlineSoon,
-                  }"
+                  type="button"
+                  class="insights__pending-row flex w-full cursor-pointer flex-col gap-1 rounded-ui border border-line-soft border-l-4 bg-paper/60 px-4 py-3 text-left transition-[background-color,border-color] duration-120 hover:border-accent/60 hover:bg-hover/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+                  :class="
+                    item.overdue
+                      ? 'border-l-danger!'
+                      : item.deadlineSoon
+                        ? 'border-l-warning!'
+                        : 'border-l-accent/60!'
+                  "
+                  @click="openPlanOnHome(item.plan.id)"
                 >
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <UiText tag="p" level="item" class="m-0 break-words text-ink!">
-                      {{ item.plan.title }}
-                    </UiText>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <UiText tag="span" level="item" class="m-0 break-words text-ink!">
+                        {{ item.plan.title }}
+                      </UiText>
+                      <span v-if="item.groupLabel" class="ui-type-meta text-muted!">
+                        {{ item.groupLabel }}
+                      </span>
+                    </div>
                     <PlanMetaTagList
                       :status="item.plan.status"
                       :overdue="item.overdue"
@@ -406,19 +532,20 @@ onMounted(() => {
                     />
                   </div>
 
-                  <UiText tag="p" level="meta" class="m-0 text-muted!">
+                  <UiText tag="span" level="meta" class="m-0 text-muted! tabular-nums">
                     {{ item.formattedRange }}
+                    <template v-if="item.progressSummary"> · {{ item.progressSummary }}</template>
                   </UiText>
 
                   <UiText
                     v-if="item.plan.note"
-                    tag="p"
+                    tag="span"
                     level="support"
                     class="m-0 break-words whitespace-pre-wrap text-muted-strong!"
                   >
                     {{ item.plan.note }}
                   </UiText>
-                </div>
+                </button>
               </UiFlex>
 
               <UiEmpty
@@ -439,7 +566,7 @@ onMounted(() => {
 
             <UiCard title="近期日程时间轴" class="col-span-full max-[800px]:col-auto">
               <template #header-extra>
-                <UiText level="meta" tag="span" class="text-muted!">
+                <UiText level="meta" tag="span" class="text-muted! tabular-nums">
                   展示 {{ timelineRows.length }} / 共 {{ summary.totalCount }} 条
                 </UiText>
               </template>
@@ -449,26 +576,51 @@ onMounted(() => {
                   v-for="item in timelineRows"
                   :key="item.plan.id"
                   :type="item.timelineType"
-                  :title="item.plan.title"
                   :time="item.formattedRange"
                 >
-                  <UiFlex vertical :size="6">
-                    <PlanMetaTagList
-                      :status="item.plan.status"
-                      :overdue="item.overdue"
-                      :deadline-soon="item.deadlineSoon"
-                      :image-count="item.plan.images?.length ?? 0"
-                      :tags="item.plan.tags ?? []"
-                    />
+                  <template #title>
+                    <button
+                      type="button"
+                      class="insights__timeline-title cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-ink transition-colors duration-120 hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                      @click="openPlanOnHome(item.plan.id)"
+                    >
+                      {{ item.plan.title }}
+                    </button>
+                  </template>
+                  <button
+                    type="button"
+                    class="insights__timeline-row flex w-full cursor-pointer flex-col gap-1.5 rounded-ui border-0 bg-transparent p-1.5 -m-1.5 text-left transition-colors duration-120 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+                    @click="openPlanOnHome(item.plan.id)"
+                  >
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span v-if="item.groupLabel" class="ui-type-meta text-muted!">
+                        {{ item.groupLabel }}
+                      </span>
+                      <PlanMetaTagList
+                        :status="item.plan.status"
+                        :overdue="item.overdue"
+                        :deadline-soon="item.deadlineSoon"
+                        :image-count="item.plan.images?.length ?? 0"
+                        :tags="item.plan.tags ?? []"
+                      />
+                    </div>
+                    <UiText
+                      v-if="item.progressSummary"
+                      tag="span"
+                      level="meta"
+                      class="m-0 text-muted! tabular-nums"
+                    >
+                      {{ item.progressSummary }}
+                    </UiText>
                     <UiText
                       v-if="item.plan.note"
-                      tag="p"
+                      tag="span"
                       level="support"
                       class="m-0 break-words whitespace-pre-wrap text-muted-strong!"
                     >
                       {{ item.plan.note }}
                     </UiText>
-                  </UiFlex>
+                  </button>
                 </UiTimelineItem>
               </UiTimeline>
 

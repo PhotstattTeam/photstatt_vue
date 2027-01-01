@@ -335,4 +335,79 @@ describe('App shell', () => {
 
     wrapper.unmount()
   })
+
+  it('shows transition screen only when entering app from auth pages, not on internal route switches', async () => {
+    vi.useFakeTimers()
+    try {
+      const pinia = createPinia()
+      setActivePinia(pinia)
+      const router = createAppRouter(createMemoryHistory())
+      await router.push('/login')
+      await router.isReady()
+
+      const wrapper = mount(App, {
+        global: {
+          plugins: [pinia, router],
+        },
+      })
+      await flushPromises()
+
+      //从登录页进入主页应展示一次全屏转场遮罩
+      writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+      useAuthStore().restoreSession()
+      await router.push('/')
+      await flushPromises()
+      expect(wrapper.find('.ui-transition-screen').exists()).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(750)
+      await flushPromises()
+      expect(wrapper.find('.ui-transition-screen').exists()).toBe(false)
+
+      //站内从主页切换到数据统计不应再弹出全屏转场遮罩
+      await router.push('/insights')
+      await flushPromises()
+      expect(wrapper.find('.ui-transition-screen').exists()).toBe(false)
+
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses light brand logo in light theme and keeps original dark logo in dark theme', async () => {
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户' })
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const router = createAppRouter(createMemoryHistory())
+    await router.push('/')
+    await router.isReady()
+
+    const wrapper = mount(App, {
+      global: {
+        plugins: [pinia, router],
+      },
+    })
+    await flushPromises()
+
+    const lightRadio = wrapper
+      .findAll('[role="radio"]')
+      .find((node) => node.text().trim() === '浅色')
+    const darkRadio = wrapper
+      .findAll('[role="radio"]')
+      .find((node) => node.text().trim() === '深色')
+    expect(lightRadio).toBeDefined()
+    expect(darkRadio).toBeDefined()
+
+    await lightRadio!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('img.app-brand__logo').attributes('src')).toContain(
+      'photstatt-logo-light.jpeg',
+    )
+
+    await darkRadio!.trigger('click')
+    await nextTick()
+    expect(wrapper.find('img.app-brand__logo').attributes('src')).toContain('photstatt-logo.png')
+
+    wrapper.unmount()
+  })
 })

@@ -30,6 +30,15 @@ export function resolveDefaultStorage(): Storage | null {
   }
 }
 
+//安全获取浏览器 sessionStorage 实例（兼容隐私模式、禁用存储与无 window 环境）
+export function resolveSessionStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null
+  } catch {
+    return null
+  }
+}
+
 //按规范化邮箱拼接用户隔离存储键
 export function buildScopedStorageKey(prefix: string, email: string): string {
   return `${prefix}${normalizeEmail(email)}`

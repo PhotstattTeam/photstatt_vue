@@ -5,6 +5,16 @@
 export const FIVE_MINUTES_MS = 5 * 60_000
 export const ONE_HOUR_MS = 60 * 60_000
 export const ONE_DAY_MS = 24 * ONE_HOUR_MS
+export const MAX_VALID_DATE_MS = 8_640_000_000_000_000
+
+//判断未知值是否为落在 JS Date 合法范围内的有限时间戳
+export function isValidTimestamp(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Math.abs(value) <= MAX_VALID_DATE_MS
+  )
+}
 
 //将时间戳向下吸附到最近的 5 分钟刻度边界
 export function floorToFiveMinutes(timestamp: number): number {
@@ -36,10 +46,10 @@ export function defaultPlanRange(now?: number): {
 //新建日程默认填入一小时，对于当前时间，如果外部有信息就用传入值，否则截取系统时间
 
 //时间段合法校验
-export function isValidPlanRange(startAt: number, endAt: number): boolean{
-    return Number.isFinite(startAt) && Number.isFinite(endAt) && endAt > startAt;
+export function isValidPlanRange(startAt: number, endAt: number): boolean {
+  return isValidTimestamp(startAt) && isValidTimestamp(endAt) && endAt > startAt
 }
-//拦截NaN，无限，结束不可在开始之前
+//拦截 NaN、无限、越界时间戳与结束不晚于开始的情况
 
 //计算本地时区当日零点时间戳
 export function getLocalDayStart(timestamp: number): number {

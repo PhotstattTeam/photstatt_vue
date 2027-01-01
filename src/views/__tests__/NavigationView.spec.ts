@@ -80,7 +80,8 @@ describe('NavigationView.vue', () => {
         .find('a.nav-card--external[href="https://github.com/PhotstattTeam/photstatt_vue"]')
         .attributes('target'),
     ).toBe('_blank')
-    expect(wrapper.find('.nav-card--placeholder[aria-disabled="true"]').exists()).toBe(true)
+    expect(wrapper.find('.nav-card--placeholder').exists()).toBe(true)
+    expect(wrapper.find('.nav-card--placeholder').attributes('aria-disabled')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -113,7 +114,7 @@ describe('NavigationView.vue', () => {
     const input = wrapper.find('input[type="search"]')
     await input.setValue('不存在的链接词条')
     expect(wrapper.find('.nav-search-empty').exists()).toBe(true)
-    expect(wrapper.find('.state-character__image').attributes('src')).toBe('/state/NotFound-ren.png')
+    expect(wrapper.find('.state-character__image').attributes('src')).toBe('/state/NotFound-ren.webp')
 
     const resetBtn = wrapper.findAll('button').find((node) => node.text().trim() === '清空筛选')
     expect(resetBtn).toBeDefined()

@@ -50,3 +50,12 @@ export function isSafeRasterDataImageUrl(raw?: string): boolean {
   if (!trimmed || hasAsciiControlChars(trimmed)) return false
   return SAFE_RASTER_DATA_IMAGE_PATTERN.test(trimmed)
 }
+
+//为站内根相对路径拼接站点 BASE_URL（已带非根 base 前缀时不重复拼接）
+export function resolveAppAssetPath(raw: string, baseUrl?: string): string {
+  const trimmed = raw.trim()
+  if (!isSafeRootRelativePath(trimmed)) return trimmed
+  const base = normalizeBaseUrl(baseUrl)
+  if (base !== '/' && trimmed.startsWith(base)) return trimmed
+  return `${base}${trimmed.slice(1)}`
+}

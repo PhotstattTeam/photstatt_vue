@@ -4,13 +4,16 @@
 
 import { UiFlex, UiTag } from 'photstatt-ui'
 
-import {
-  PLAN_STATUS_LABELS,
-  PLAN_STATUS_TAG_TYPES,
-  type PlanStatus,
-  type PlanTag,
-} from '@/types/TodoConstant'
+import { PLAN_STATUS_LABELS, type PlanStatus, type PlanTag } from '@/types/TodoConstant'
 import PlanTagBadge from './PlanTagBadge.vue'
+
+//映射普通状态圆点颜色（避免常规状态占用高对比度标签）
+const PLAN_STATUS_DOT_CLASSES: Record<PlanStatus, string> = {
+  not_started: 'bg-muted/60',
+  in_progress: 'bg-accent',
+  completed: 'bg-success',
+  cancelled: 'bg-muted/40',
+}
 
 withDefaults(
   defineProps<{
@@ -31,12 +34,15 @@ withDefaults(
 
 <template>
   <UiFlex :size="8" align="center" wrap>
-    <UiTag :type="PLAN_STATUS_TAG_TYPES[status]" size="small">
-      {{ PLAN_STATUS_LABELS[status] }}
-    </UiTag>
+    <span class="ui-type-meta inline-flex items-center gap-1.5 text-muted-strong!">
+      <span class="size-1.5 rounded-full" :class="PLAN_STATUS_DOT_CLASSES[status]" aria-hidden="true" />
+      <span>{{ PLAN_STATUS_LABELS[status] }}</span>
+    </span>
     <UiTag v-if="overdue" type="error" size="small">已延期</UiTag>
     <UiTag v-else-if="deadlineSoon" type="warning" size="small">24h 内截止</UiTag>
-    <UiTag v-if="imageCount > 0" type="default" size="small">附图 {{ imageCount }}</UiTag>
+    <span v-if="imageCount > 0" class="ui-type-meta text-muted! tabular-nums">
+      附图 {{ imageCount }}
+    </span>
     <PlanTagBadge v-for="tag in tags" :key="tag.id" :label="tag.label" :color="tag.color" />
   </UiFlex>
 </template>

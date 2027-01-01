@@ -9,11 +9,11 @@ import { UiConfigProvider } from 'photstatt-ui'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
-  LocalPlanRepository,
-  PLANS_STORAGE_KEY_PREFIX,
-  PLANS_STORAGE_VERSION,
-} from '@/repositories/local-plan-repository'
+  LocalPlanGroupRepository,
+} from '@/repositories/local-plan-group-repository'
+import { LocalPlanRepository } from '@/repositories/local-plan-repository'
 import { createAppRouter } from '@/router'
+import { useTodoStore } from '@/stores/todo'
 import { writeSession } from '@/utils/session'
 import { formatPlanRange } from '@/utils/time'
 import InsightsView from '../InsightsView.vue'
@@ -65,15 +65,13 @@ describe('InsightsView', () => {
     vi.useRealTimers()
   })
 
-  it('renders empty states, account storage metadata and navigates back to / from empty action', async () => {
+  it('renders empty states cleanly without debug storage card and navigates back to / from empty action', async () => {
     writeSession({ email: 'alice@photstatt.local', displayName: '爱丽丝' })
     const { wrapper, router } = await mountInsightsView()
 
     expect(wrapper.text()).toContain('PHOTSTATT / PLAN INSIGHTS')
     expect(wrapper.text()).toContain('数据统计')
-    expect(wrapper.text()).toContain('爱丽丝')
-    expect(wrapper.text()).toContain(`${PLANS_STORAGE_KEY_PREFIX}alice@photstatt.local`)
-    expect(wrapper.text()).toContain(`v${PLANS_STORAGE_VERSION}`)
+    expect(wrapper.find('.insights__storage-card').exists()).toBe(false)
     expect(wrapper.text()).toContain('当前无延期计划')
     expect(wrapper.text()).toContain('当前还没有个人计划，前往创建第一条日程吧。')
     expect(wrapper.text()).toContain('暂无个人日程记录')
@@ -206,6 +204,69 @@ describe('InsightsView', () => {
     expect(findStatValue('已延期')).toBe('1')
     expect(findStatValue('今日安排')).toBe('0')
     expect(wrapper.find('.insights__time-tile--overdue').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('loads personal groups on direct mount and displays group, subtask and source insights', async () => {
+    const email = 'group-stats@photstatt.local'
+    writeSession({ email, displayName: '分组统计用户' })
+
+    const groupRepo = new LocalPlanGroupRepository(email)
+    const dailyGroup = await groupRepo.create({ name: '日常推进' })
+
+    const planRepo = new LocalPlanRepository(email)
+    await planRepo.create({
+      title: '核对季度指标',
+      note: '含两个子任务',
+      startAt: localTime(2026, 6, 15, 9, 0),
+      endAt: localTime(2026, 6, 15, 11, 0),
+      status: 'in_progress',
+      groupId: dailyGroup.id,
+      tasks: [
+        { title: '整理统计表', status: 'completed' },
+        { title: '复核差异', status: 'in_progress' },
+      ],
+    })
+    await planRepo.create({
+      title: '清理归档记录',
+      note: '',
+      startAt: localTime(2026, 6, 15, 13, 0),
+      endAt: localTime(2026, 6, 15, 13, 30),
+      status: 'completed',
+      groupId: null,
+      progress: 100,
+    })
+
+    const { wrapper } = await mountInsightsView()
+
+    //计划组分布卡片回显自建计划组与未分组
+    const groupCard = wrapper.find('.insights__group-card')
+    expect(groupCard.exists()).toBe(true)
+    expect(groupCard.text()).toContain('日常推进')
+    expect(groupCard.text()).toContain('未分组')
+    expect(groupCard.text()).toContain('共 2 组')
+
+    //子任务与来源分布卡片
+    const taskSourceCard = wrapper.find('.insights__task-source-card')
+    expect(taskSourceCard.exists()).toBe(true)
+    expect(taskSourceCard.text()).toContain('子任务完成汇总')
+    expect(taskSourceCard.text()).toContain('计划来源分布')
+    expect(taskSourceCard.text()).toContain('个人自建')
+    expect(taskSourceCard.text()).toContain('项目分配')
+    expect(taskSourceCard.text()).toContain('平均计划进度 75%')
+
+    //本地存储调试卡片已移除
+    expect(wrapper.find('.insights__storage-card').exists()).toBe(false)
+
+    //待推进计划与时间轴回显分组标签与任务进度摘要，并支持点击跳回主页打开对应计划
+    expect(wrapper.text()).toContain('进度 50% · 任务 1/2')
+
+    const pendingRow = wrapper.find('.insights__pending-row')
+    expect(pendingRow.exists()).toBe(true)
+    await pendingRow.trigger('click')
+    const todoStore = useTodoStore()
+    expect(todoStore.pendingOpenPlanId).toBeTruthy()
 
     wrapper.unmount()
   })

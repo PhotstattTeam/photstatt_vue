@@ -167,11 +167,35 @@ describe('LocalPlanRepository', () => {
     expect(await bobRepo.get(alicePlan.id)).toBeNull()
   })
 
-  it('filters invalid items while preserving valid plans and handles corrupt JSON', async () => {
+  it('filters invalid items while preserving valid plans and rejects corrupt JSON or future version without overwriting', async () => {
     const repo = new LocalPlanRepository('alice@example.com')
 
     window.localStorage.setItem(repo.storageKey, 'not-json')
-    expect(await repo.list()).toEqual([])
+    await expect(repo.list()).rejects.toMatchObject({ code: 'STORAGE_CORRUPTED' })
+    await expect(
+      repo.create({
+        title: '不应覆写',
+        note: '',
+        startAt: ts(9, 0),
+        endAt: ts(10, 0),
+        status: 'not_started',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_CORRUPTED' })
+    expect(window.localStorage.getItem(repo.storageKey)).toBe('not-json')
+
+    const futurePayload = JSON.stringify({ version: 2, plans: [{ id: 'future-1' }] })
+    window.localStorage.setItem(repo.storageKey, futurePayload)
+    await expect(repo.list()).rejects.toMatchObject({ code: 'UNSUPPORTED_VERSION' })
+    await expect(
+      repo.create({
+        title: '不应覆写高版本',
+        note: '',
+        startAt: ts(9, 0),
+        endAt: ts(10, 0),
+        status: 'not_started',
+      }),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_VERSION' })
+    expect(window.localStorage.getItem(repo.storageKey)).toBe(futurePayload)
 
     window.localStorage.setItem(
       repo.storageKey,

@@ -22,7 +22,7 @@ import {
 } from '../types/TodoConstant'
 import { countCodePoints, normalizeEmail } from './account-rules'
 import { createPrefixedId, isPlainRecord } from './storage'
-import { floorToFiveMinutes } from './time'
+import { floorToFiveMinutes, isValidTimestamp } from './time'
 import { hasAsciiControlChars, isSafeHttpUrl } from './url'
 
 //校验常量、正则与图片压缩参数
@@ -35,13 +35,14 @@ const SAFE_DATA_IMAGE_PATTERN = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-
 const ACCEPTED_PLAN_IMAGE_TYPES = [
   'image/png',
   'image/jpeg',
+  'image/jpg',
   'image/webp',
   'image/gif',
 ] as const
 export const ACCEPTED_PLAN_IMAGE_ACCEPT = ACCEPTED_PLAN_IMAGE_TYPES.join(',')
 const MAX_PLAN_IMAGE_INPUT_BYTES = 10 * 1024 * 1024
 const MAX_PLAN_IMAGE_DIMENSION = 1280
-const MAX_PLAN_IMAGE_DATA_URL_LENGTH = 360_000
+export const MAX_PLAN_IMAGE_DATA_URL_LENGTH = 360_000
 //单张上限约 250KB 二进制，防止原图撑爆 localStorage 配额
 
 //图片处理错误码与异常类
@@ -98,7 +99,9 @@ export function isPendingPlan(plan: Pick<PersonalPlan, 'status'>): boolean {
 }
 
 //按开始时间升序排列计划，开始时间相同则按创建时间升序
-export function sortPlansByStartAt(plans: readonly PersonalPlan[]): PersonalPlan[] {
+export function sortPlansByStartAt<T extends { startAt: number; createdAt: number }>(
+  plans: readonly T[],
+): T[] {
   return [...plans].sort((a, b) => a.startAt - b.startAt || a.createdAt - b.createdAt)
 }
 
@@ -174,21 +177,26 @@ export function normalizeImageName(raw: string): string {
 export function isSafePlanImageSrc(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const trimmed = value.trim()
-  if (!trimmed || hasAsciiControlChars(trimmed)) return false
+  if (!trimmed) return false
 
   if (trimmed.startsWith('data:')) {
-    return SAFE_DATA_IMAGE_PATTERN.test(trimmed)
+    return (
+      trimmed.length <= MAX_PLAN_IMAGE_DATA_URL_LENGTH &&
+      SAFE_DATA_IMAGE_PATTERN.test(trimmed)
+    )
   }
 
+  if (hasAsciiControlChars(trimmed)) return false
   return isSafeHttpUrl(trimmed)
 }
-//复用 isSafeHttpUrl 防空主机名与控制字符；位图 Data URL 保持与上传白名单（png/jpeg/jpg/webp/gif）一致
+//Data URL 正则仅匹配安全 ASCII 字符，跳过冗余控制字符循环并直接约束长度上限
 
 //清洗并去重计划标签数组
 export function sanitizePlanTags(rawTags: unknown): PlanTag[] {
   if (!Array.isArray(rawTags)) return []
 
   const seenLabels = new Set<string>()
+  const seenIds = new Set<string>()
   const result: PlanTag[] = []
 
   for (const item of rawTags) {
@@ -204,8 +212,10 @@ export function sanitizePlanTags(rawTags: unknown): PlanTag[] {
     seenLabels.add(dedupeKey)
 
     const rawId = typeof item.id === 'string' ? item.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : createPlanAssetId('tag')
+    seenIds.add(id)
     result.push({
-      id: rawId || createPlanAssetId('tag'),
+      id,
       label,
       color: normalizeHexColor(item.color),
     })
@@ -336,27 +346,42 @@ function loadImageElement(src: string, timeoutMs = 3000): Promise<HTMLImageEleme
 }
 //加超时保护防止损坏文件或无解码器环境永久挂起
 
+//缓存 Canvas 2D 可用性探测结果（以原型 getContext 引用作键，避免测试环境替身变化后命中旧缓存）
+let cachedCanvasGetContext: unknown = null
+let cachedCanvas2dSupport: boolean | null = null
+
 //检测当前环境是否支持 Canvas 2D
 function canUseCanvas2d(): boolean {
-  if (typeof document === 'undefined') return false
+  if (typeof document === 'undefined' || typeof HTMLCanvasElement === 'undefined') return false
+  const currentGetContext = HTMLCanvasElement.prototype.getContext
+  if (cachedCanvas2dSupport !== null && cachedCanvasGetContext === currentGetContext) {
+    return cachedCanvas2dSupport
+  }
   try {
     const probe = document.createElement('canvas')
-    return typeof probe.getContext === 'function' && probe.getContext('2d') !== null
+    const supported = typeof probe.getContext === 'function' && probe.getContext('2d') !== null
+    probe.width = 0
+    probe.height = 0
+    cachedCanvasGetContext = currentGetContext
+    cachedCanvas2dSupport = supported
+    return supported
   } catch {
+    cachedCanvasGetContext = currentGetContext
+    cachedCanvas2dSupport = false
     return false
   }
 }
 //提前探测避免在无 Canvas 实现的测试环境中阻塞等待
 
-//使用 Canvas 按指定参数编码图片
+//使用复用 Canvas 按指定参数编码图片
 function encodeCanvasImage(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   maxDimension: number,
   mimeType: 'image/webp' | 'image/jpeg',
   quality: number,
 ): string | null {
-  if (typeof document === 'undefined') return null
-  const canvas = document.createElement('canvas')
   const dims = calculateContainedDimensions(
     img.naturalWidth || img.width,
     img.naturalHeight || img.height,
@@ -365,12 +390,11 @@ function encodeCanvasImage(
   canvas.width = dims.width
   canvas.height = dims.height
 
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return null
-
   if (mimeType === 'image/jpeg') {
     ctx.fillStyle = '#FFFFFF'
     ctx.fillRect(0, 0, dims.width, dims.height)
+  } else {
+    ctx.clearRect(0, 0, dims.width, dims.height)
   }
   ctx.drawImage(img, 0, 0, dims.width, dims.height)
 
@@ -381,49 +405,67 @@ function encodeCanvasImage(
     return null
   }
 }
-//转 JPEG 前先铺白底，防止透明 PNG 背景变黑
+//转 JPEG 前先铺白底，转 WebP 前清画布防止上一轮像素残留
 
-//分档压缩图片至本地存储上限内
+//分档压缩图片至本地存储上限内（复用单个 Canvas 并在 finally 归零释放显存）
 async function compressDataUrlWithCanvas(
   rawDataUrl: string,
   maxLength: number = MAX_PLAN_IMAGE_DATA_URL_LENGTH,
 ): Promise<string | null> {
-  if (typeof Image === 'undefined' || !canUseCanvas2d()) {
+  if (typeof Image === 'undefined' || typeof document === 'undefined') {
     return null
   }
 
-  let img: HTMLImageElement
+  let canvas: HTMLCanvasElement | null = null
+  let ctx: CanvasRenderingContext2D | null = null
   try {
-    img = await loadImageElement(rawDataUrl)
+    canvas = document.createElement('canvas')
+    ctx = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null
   } catch {
+    canvas = null
+    ctx = null
+  }
+  if (!canvas || !ctx) {
+    if (canvas) {
+      canvas.width = 0
+      canvas.height = 0
+    }
     return null
   }
 
-  const attempts: ReadonlyArray<{ dim: number; quality: number }> = [
-    { dim: MAX_PLAN_IMAGE_DIMENSION, quality: 0.84 },
-    { dim: MAX_PLAN_IMAGE_DIMENSION, quality: 0.7 },
-    { dim: 960, quality: 0.65 },
-    { dim: 760, quality: 0.55 },
-    { dim: 600, quality: 0.45 },
-  ]
+  //解码失败必须抛出 PlanImageError('READ_FAILED')，禁止静默吞错放行伪造损坏图片
+  try {
+    const img = await loadImageElement(rawDataUrl)
 
-  let smallest: string | null = null
-  for (const { dim, quality } of attempts) {
-    for (const mime of ['image/webp', 'image/jpeg'] as const) {
-      const encoded = encodeCanvasImage(img, dim, mime, quality)
-      if (!encoded) continue
-      if (!smallest || encoded.length < smallest.length) {
-        smallest = encoded
-      }
-      if (encoded.length <= maxLength) {
-        return encoded
+    const attempts: ReadonlyArray<{ dim: number; quality: number }> = [
+      { dim: MAX_PLAN_IMAGE_DIMENSION, quality: 0.84 },
+      { dim: MAX_PLAN_IMAGE_DIMENSION, quality: 0.7 },
+      { dim: 960, quality: 0.65 },
+      { dim: 760, quality: 0.55 },
+      { dim: 600, quality: 0.45 },
+    ]
+
+    let smallest: string | null = null
+    for (const { dim, quality } of attempts) {
+      for (const mime of ['image/webp', 'image/jpeg'] as const) {
+        const encoded = encodeCanvasImage(canvas, ctx, img, dim, mime, quality)
+        if (!encoded) continue
+        if (!smallest || encoded.length < smallest.length) {
+          smallest = encoded
+        }
+        if (encoded.length <= maxLength) {
+          return encoded
+        }
       }
     }
-  }
 
-  return smallest
+    return smallest
+  } finally {
+    canvas.width = 0
+    canvas.height = 0
+  }
 }
-//依次降低尺寸和质量并对比 WebP 与 JPEG，首次达标即返回
+//依次降低尺寸和质量并对比 WebP 与 JPEG，首次达标即返回并始终归零释放画布像素
 
 //校验并压缩本地上传图片文件
 export async function processPlanImageFile(
@@ -446,12 +488,17 @@ export async function processPlanImageFile(
   }
 
   const rawDataUrl = await readFileAsDataUrl(file)
-  if (!isSafePlanImageSrc(rawDataUrl)) {
+  if (rawDataUrl.startsWith('data:') && !SAFE_DATA_IMAGE_PATTERN.test(rawDataUrl)) {
     throw new PlanImageError('UNSUPPORTED_TYPE', '图片格式不受支持，请重新选择')
   }
 
   let finalSrc = rawDataUrl
-  if (!(normalizedType === 'image/gif' && rawDataUrl.length <= maxLength)) {
+  if (normalizedType === 'image/gif' && rawDataUrl.length <= maxLength) {
+    //浏览器支持 Canvas 2D 解码时同样验证 GIF 确实可解码，拒绝伪造假动图
+    if (typeof Image !== 'undefined' && canUseCanvas2d()) {
+      await loadImageElement(rawDataUrl)
+    }
+  } else {
     const compressed = await compressDataUrlWithCanvas(rawDataUrl, maxLength)
     if (compressed && compressed.length < finalSrc.length) {
       finalSrc = compressed
@@ -602,10 +649,7 @@ export function sanitizePlanTasks(rawTasks: unknown): PlanTask[] {
 
     const order =
       typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : result.length
-    const dueAt =
-      typeof item.dueAt === 'number' && Number.isFinite(item.dueAt)
-        ? floorToFiveMinutes(item.dueAt)
-        : null
+    const dueAt = isValidTimestamp(item.dueAt) ? floorToFiveMinutes(item.dueAt) : null
     const assigneeEmail =
       typeof item.assigneeEmail === 'string' && item.assigneeEmail.trim()
         ? item.assigneeEmail.trim().toLowerCase()
@@ -665,7 +709,7 @@ export function normalizePlanTaskInputs(
 
     let dueAt: number | null = null
     if (item.dueAt !== undefined && item.dueAt !== null) {
-      if (typeof item.dueAt !== 'number' || !Number.isFinite(item.dueAt)) {
+      if (!isValidTimestamp(item.dueAt)) {
         return { tasks: [], error: '任务截止时间必须为合法时间戳' }
       }
       dueAt = floorToFiveMinutes(item.dueAt)

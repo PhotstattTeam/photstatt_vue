@@ -36,6 +36,8 @@ describe('resolveSafeRedirect', () => {
     expect(resolveSafeRedirect('/login?redirect=/')).toBe('/')
     expect(resolveSafeRedirect('/register')).toBe('/')
     expect(resolveSafeRedirect('/register#form')).toBe('/')
+    expect(resolveSafeRedirect('/403')).toBe('/')
+    expect(resolveSafeRedirect('/403?from=guard')).toBe('/')
   })
 
   it('falls back to root for missing or non-string input', () => {
@@ -261,5 +263,31 @@ describe('router auth guard', () => {
     await adminRouter.push('/admin-check')
     await adminRouter.isReady()
     expect(adminRouter.currentRoute.value.path).toBe('/admin-check')
+  })
+
+  it('fails closed on invalid meta.roles and preserves safe redirect query for authenticated visits on /login', async () => {
+    const invalidRoleRoutes = [
+      {
+        path: '/bad-role',
+        name: 'bad-role',
+        component: { template: '<div>bad</div>' },
+        meta: {
+          public: false,
+          roles: ['superadmin'] as unknown as ('admin' | 'user')[],
+          layout: 'app' as const,
+        },
+      },
+    ]
+
+    writeSession({ email: 'demo@photstatt.local', displayName: '演示用户', systemRole: 'user' })
+    setActivePinia(createPinia())
+    const router = createAppRouter(createMemoryHistory(), invalidRoleRoutes)
+
+    await router.push('/bad-role')
+    await router.isReady()
+    expect(router.currentRoute.value.path).toBe('/403')
+
+    await router.push('/login?redirect=/insights')
+    expect(router.currentRoute.value.path).toBe('/insights')
   })
 })

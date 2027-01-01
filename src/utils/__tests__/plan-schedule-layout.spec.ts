@@ -217,4 +217,55 @@ describe('plan-schedule-layout', () => {
     expect(nanDrag.startAt).toBe(multiDay.startAt)
     expect(nanDrag.endAt).toBe(multiDay.endAt)
   })
+
+  it('splits adjacent short events by minVisualDurationMs, formats next-midnight as 24:00, and clamps pixel-min gantt bars', () => {
+    const dayStart = new Date(2026, 6, 15, 0, 0).getTime()
+    const nextDayStart = new Date(2026, 6, 16, 0, 0).getTime()
+
+    const shortA = makePlan(
+      'short-a',
+      new Date(2026, 6, 15, 9, 0).getTime(),
+      new Date(2026, 6, 15, 9, 15).getTime(),
+    )
+    const shortB = makePlan(
+      'short-b',
+      new Date(2026, 6, 15, 9, 15).getTime(),
+      new Date(2026, 6, 15, 9, 30).getTime(),
+    )
+    const weekLayouts = buildDayTimeGridEvents(dayStart, [shortA, shortB], {
+      minVisualDurationMs: 30 * 60_000,
+    })
+    expect(weekLayouts.map((l) => [l.columnIndex, l.columnCount])).toEqual([
+      [0, 2],
+      [1, 2],
+    ])
+
+    const midnightPlan = makePlan(
+      'mid',
+      new Date(2026, 6, 15, 9, 0).getTime(),
+      nextDayStart,
+    )
+    expect(
+      formatWeekEventTimeLabel({
+        plan: midnightPlan,
+        dayStart,
+        clippedStart: false,
+        clippedEnd: false,
+      }),
+    ).toBe('09:00 - 24:00')
+
+    const monthStart = new Date(2026, 6, 1, 0, 0).getTime()
+    const monthEnd = new Date(2026, 7, 1, 0, 0).getTime()
+    const shortEndBar = computeGanttBarGeometry(
+      {
+        startAt: new Date(2026, 6, 31, 22, 0).getTime(),
+        endAt: new Date(2026, 6, 31, 23, 0).getTime(),
+      },
+      monthStart,
+      monthEnd,
+      { minTrackWidthPx: 1364, minBarWidthPx: 24 },
+    )
+    expect((shortEndBar.widthPercent / 100) * 1364).toBeGreaterThanOrEqual(23.99)
+    expect(shortEndBar.leftPercent + shortEndBar.widthPercent).toBeLessThanOrEqual(100.0001)
+  })
 })

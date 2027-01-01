@@ -2,7 +2,7 @@
 //应用根壳层：主题 Provider、侧边栏与转场
 //二期新增业务页面时直接扩展侧边栏导航链接
 
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   RouterLink,
   RouterView,
@@ -17,12 +17,14 @@ import {
   UiNotificationProvider,
   UiText,
   UiTransitionScreen,
-  useHoverFrame,
 } from 'photstatt-ui'
 
-import brandLogoUrl from '@/assets/photstatt-logo.png'
+import brandLogoDarkUrl from '@/assets/photstatt-logo.png'
+import brandLogoLightUrl from '@/assets/photstatt-logo-light.jpeg'
 import AccountMenu from '@/components/common/AccountMenu.vue'
+import AppSidebarNav from '@/components/common/AppSidebarNav.vue'
 import SiteLinks from '@/components/common/link.vue'
+import RouterErrorNotifier from '@/components/common/RouterErrorNotifier.vue'
 import ThemeSwitcher from '@/components/common/ThemeSwitcher.vue'
 import { PLAN_GROUPS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-group-repository'
 import { PLANS_STORAGE_KEY_PREFIX } from '@/repositories/local-plan-repository'
@@ -32,7 +34,7 @@ import { useThemeStore } from '@/stores/theme'
 import { useTodoStore } from '@/stores/todo'
 import { SESSION_STORAGE_KEY } from '@/utils/session'
 import { buildScopedStorageKey } from '@/utils/storage'
-import { THEME_STORAGE_KEY } from '@/utils/theme'
+import { resolveThemeMode, THEME_STORAGE_KEY } from '@/utils/theme'
 
 //初始化路由、认证、计划与主题状态
 const route = useRoute()
@@ -40,6 +42,23 @@ const router = useRouter()
 const authStore = useAuthStore()
 const todoStore = useTodoStore()
 const themeStore = useThemeStore()
+
+//跟踪系统深浅偏好以解析实际生效主题并切换左上角品牌图标
+const systemPrefersDark = ref(
+  typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-color-scheme: dark)').matches === true,
+)
+let colorSchemeQuery: MediaQueryList | null = null
+
+function handleColorSchemeChange(event: MediaQueryListEvent): void {
+  systemPrefersDark.value = event.matches
+}
+
+const resolvedTheme = computed(() => resolveThemeMode(themeStore.mode, systemPrefersDark.value))
+const brandLogoUrl = computed(() =>
+  resolvedTheme.value === 'light' ? brandLogoLightUrl : brandLogoDarkUrl,
+)
+//仅浅色主题替换白底图标，深色主题继续沿用原图 photstatt-logo.png
 
 //按路由元信息控制主侧边栏与认证页主题条
 const showSidebar = computed(() => route.meta.layout === 'app')
@@ -53,20 +72,6 @@ function resolveRouteViewKey(viewRoute: RouteLocationNormalizedLoaded): string {
   return viewRoute.matched[0]?.path ?? viewRoute.path
 }
 //同一文档组内的列表与正文共享实例，避免侧边栏重建与整页模糊闪烁
-
-//配置侧边栏共享悬停框
-const navRef = ref<HTMLElement | null>(null)
-const {
-  frameStyle,
-  handlePointerOver,
-  handlePointerLeave,
-  handleFocusIn,
-  handleFocusOut,
-  refresh,
-} = useHoverFrame({
-  container: navRef,
-  itemSelector: '.app-nav__link',
-})
 
 //维护全屏页面过渡层状态与定时器
 const transitionVisible = ref(false)
@@ -105,17 +110,15 @@ function handleBrandClick(event: MouseEvent): void {
   }
 }
 
-//监听真实路径切换并按模块分组触发转场（原始值数组源避免每次求值分配对象）
+//监听真实路径切换：仅在从认证页进入应用时展示一次全屏转场，站内切页直接切换
 watch(
-  [
-    () => route.path,
-    () => (typeof route.meta.transitionGroup === 'string' ? route.meta.transitionGroup : ''),
-  ],
-  ([nextPath, nextGroup], previous) => {
+  [() => route.path, () => route.meta.layout],
+  ([nextPath, nextLayout], previous) => {
     if (!previous) return
-    const [prevPath, prevGroup] = previous
+    const [prevPath, prevLayout] = previous
     if (nextPath === prevPath) return
-    if ((nextGroup && nextGroup === prevGroup) || prefersReducedMotion()) {
+    const isEnteringAppFromAuth = prevLayout === 'auth' && nextLayout !== 'auth'
+    if (!isEnteringAppFromAuth || prefersReducedMotion()) {
       window.clearTimeout(hideTimer)
       transitionVisible.value = false
       return
@@ -132,18 +135,7 @@ watch(
     }, 700)
   },
 )
-//同属 docs 模块内部切文章时跳过全屏遮罩，仅跨顶级模块切换时展示转场
-
-//路径或侧边栏显隐变化后重测悬停框位置
-watch(
-  [() => route.path, showSidebar],
-  async ([, visible]) => {
-    if (!visible) return
-    await nextTick()
-    refresh()
-  },
-  { immediate: true },
-)
+//站内模块之间不再触发全屏遮罩，避免高频切页被 700ms 遮罩打断
 
 //根据最新会话状态校正当前路由访问权限
 function reconcileRouteAccess(): void {
@@ -182,12 +174,19 @@ function handleStorageSync(event: StorageEvent): void {
 
 onMounted(() => {
   window.addEventListener('storage', handleStorageSync)
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)')
+    systemPrefersDark.value = colorSchemeQuery.matches
+    colorSchemeQuery.addEventListener?.('change', handleColorSchemeChange)
+  }
 })
 
-//卸载前清理残留转场定时器与跨标签页存储监听
+//卸载前清理残留转场定时器、跨标签页存储监听与系统主题监听
 onBeforeUnmount(() => {
   window.clearTimeout(hideTimer)
   window.removeEventListener('storage', handleStorageSync)
+  colorSchemeQuery?.removeEventListener?.('change', handleColorSchemeChange)
+  colorSchemeQuery = null
 })
 </script>
 
@@ -195,27 +194,32 @@ onBeforeUnmount(() => {
   <UiConfigProvider :theme="themeStore.mode" locale="zh-CN">
     <UiDialogProvider>
       <UiMessageProvider>
+        <RouterErrorNotifier />
         <UiNotificationProvider>
         <div
           class="relative min-h-screen bg-canvas"
           :class="{
-            'app-shell grid grid-cols-[15rem_minmax(0,1fr)] max-[768px]:grid-cols-1': showSidebar,
+            'app-shell grid grid-cols-[15rem_minmax(0,1fr)] max-[768px]:grid-cols-1 max-[768px]:grid-rows-[auto_minmax(0,1fr)]':
+              showSidebar,
           }"
         >
           <aside
             v-if="showSidebar"
-            class="app-sidebar sticky top-0 z-[var(--ui-z-header)] flex h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-paper px-4 py-6 text-ink max-[768px]:h-auto max-[768px]:gap-3 max-[768px]:border-r-0 max-[768px]:border-b max-[768px]:p-4"
+            class="app-sidebar sticky top-0 z-[var(--ui-z-header)] flex h-screen flex-col gap-6 overflow-y-auto border-r border-line bg-paper px-4 py-6 text-ink max-[768px]:static max-[768px]:h-auto max-[768px]:gap-3 max-[768px]:border-r-0 max-[768px]:border-b max-[768px]:p-4"
             aria-label="主导航"
           >
             <div class="px-3">
               <RouterLink
-                class="app-brand inline-flex max-w-full items-center gap-2.5 no-underline outline-none focus:outline-none focus-visible:outline-none"
+                class="app-brand inline-flex max-w-full items-center gap-2.5 no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                 :to="{ name: HOME_ROUTE_NAME }"
                 aria-label="PHOTSTATT，返回主页"
                 @click="handleBrandClick"
               >
                 <img
                   class="app-brand__logo size-7 shrink-0 select-none object-contain"
+                  :class="
+                    resolvedTheme === 'light' ? 'rounded-tag border border-line-soft' : ''
+                  "
                   :src="brandLogoUrl"
                   alt=""
                   aria-hidden="true"
@@ -234,29 +238,7 @@ onBeforeUnmount(() => {
               </RouterLink>
             </div>
 
-            <nav
-              ref="navRef"
-              class="app-nav relative flex flex-col gap-1 max-[768px]:flex-row max-[768px]:flex-wrap max-[768px]:gap-2"
-              aria-label="应用菜单"
-              @pointerover="handlePointerOver"
-              @pointerleave="handlePointerLeave"
-              @focusin="handleFocusIn"
-              @focusout="handleFocusOut"
-            >
-              <span class="ui-hover-frame" :style="frameStyle" aria-hidden="true" />
-              <RouterLink
-                class="app-nav__link ui-type-body relative z-[1] block w-full cursor-pointer border-0 bg-transparent p-3 text-left text-muted-strong! no-underline hover:text-ink! focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-ink! max-[768px]:w-auto"
-                to="/"
-              >
-                个人计划
-              </RouterLink>
-              <RouterLink
-                class="app-nav__link ui-type-body relative z-[1] block w-full cursor-pointer border-0 bg-transparent p-3 text-left text-muted-strong! no-underline hover:text-ink! focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring aria-[current=page]:text-ink! max-[768px]:w-auto"
-                to="/insights"
-              >
-                数据统计
-              </RouterLink>
-            </nav>
+            <AppSidebarNav />
 
             <div class="mt-auto flex flex-col gap-4 max-[768px]:mt-0 max-[768px]:gap-3">
               <section
@@ -296,7 +278,7 @@ onBeforeUnmount(() => {
               class="app-footer flex-none border-t border-line-soft px-4 py-5"
               aria-label="页面底部链接"
             >
-              <SiteLinks />
+              <SiteLinks :hide-protected="!authStore.isAuthenticated" />
             </footer>
           </div>
         </div>
@@ -321,31 +303,15 @@ onBeforeUnmount(() => {
   letter-spacing: var(--ui-letter-spacing-wide);
 }
 
-/*仅保留 hover-frame 颜色变量与路由切页模糊过渡*/
-.app-nav .ui-hover-frame {
-  --ui-hover-frame-color: var(--ui-color-line-strong);
-}
-
+/*仅保留轻量快速淡切过渡*/
 .app-page-enter-active,
 .app-page-leave-active {
-  transition:
-    opacity 450ms var(--ui-ease-standard),
-    filter 450ms var(--ui-ease-standard);
-  will-change: opacity, filter;
+  transition: opacity var(--ui-motion-fast) var(--ui-ease-standard);
 }
 
-.app-page-enter-from {
-  opacity: 0;
-  filter: blur(12px);
-}
-
-.app-page-leave-active {
-  transition-duration: 300ms;
-}
-
+.app-page-enter-from,
 .app-page-leave-to {
   opacity: 0;
-  filter: blur(16px);
 }
 
 @media (prefers-reduced-motion: reduce) {

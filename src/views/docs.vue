@@ -10,6 +10,7 @@ import {
   UiButton,
   UiEmpty,
   UiPage,
+  UiSkeleton,
   UiSpin,
   UiText,
   UiTitle,
@@ -26,6 +27,7 @@ import DocToc from '@/components/docs/DocToc.vue'
 import { DocsRepositoryError, type DocsRepository } from '@/repositories/docs-repository'
 import { DOC_ASSETS, localDocsRepository } from '@/repositories/local-docs-repository'
 import { useAuthStore } from '@/stores/auth'
+import type { SystemRole } from '@/types/Account'
 import type { DocArticle, DocCategory, DocCategoryId } from '@/types/Docs'
 import {
   filterDocArticlesByCategory,
@@ -72,7 +74,10 @@ const expandedCategories = ref<DocCategoryId[]>([])
 const isWideViewport = ref(true)
 let loadSeq = 0
 let accessCheckSeq = 0
+let loadedRole: SystemRole | null = null
 let skipNextScrollReset = false
+let popStateResetTimer: number | null = null
+let skipNextHashScroll = false
 let pendingHashScroll = false
 let tocMediaQuery: MediaQueryList | null = null
 //loadSeq 与 accessCheckSeq 分别作废过期的列表加载与权限探查，避免切页或切角色后状态错乱
@@ -195,27 +200,28 @@ function ensureCategoryExpanded(categoryId: DocCategoryId): void {
 //核验未命中可见列表的 slug 是无权访问、不存在、单独直达还是探查出错
 async function verifyHiddenSlugAccess(): Promise<void> {
   const seq = ++accessCheckSeq
+  const targetSlug = activeSlug.value
   accessDenied.value = false
   accessDeniedMessage.value = ''
   slugCheckError.value = ''
 
-  if (!activeSlug.value || activeArticle.value || listLoadError.value) {
+  if (!targetSlug || activeArticle.value || listLoadError.value) {
     checkingAccess.value = false
     return
   }
 
   checkingAccess.value = true
   try {
-    const resolved = await props.repository.getArticleBySlug(activeSlug.value, {
+    const resolved = await props.repository.getArticleBySlug(targetSlug, {
       role: authStore.systemRole,
     })
-    if (seq !== accessCheckSeq) return
+    if (seq !== accessCheckSeq || targetSlug !== activeSlug.value) return
     if (resolved) {
       fallbackArticle.value = resolved
       ensureCategoryExpanded(resolved.categoryId)
     }
   } catch (error) {
-    if (seq !== accessCheckSeq) return
+    if (seq !== accessCheckSeq || targetSlug !== activeSlug.value) return
     if (error instanceof DocsRepositoryError && error.code === 'FORBIDDEN') {
       accessDenied.value = true
       accessDeniedMessage.value = error.message.trim()
@@ -229,19 +235,24 @@ async function verifyHiddenSlugAccess(): Promise<void> {
         ? error.message.trim()
         : '校验文档访问权限失败，请稍后重试X_X'
   } finally {
-    if (seq === accessCheckSeq) {
+    if (seq === accessCheckSeq && targetSlug === activeSlug.value) {
       checkingAccess.value = false
     }
   }
 }
 //优先展示仓储返回的具体拒绝原因；NOT_FOUND 保留 404，仅 LOAD_FAILED/未知异常写入 slugCheckError
 
-//从文档仓储按当前用户角色加载分类与可见文章
+//从文档仓储按当前用户角色加载分类与可见文章（角色变化时立即清空旧缓存，防止管理员文档泄漏给普通用户）
 async function loadDocs(): Promise<void> {
   const seq = ++loadSeq
+  const targetRole = authStore.systemRole
   accessCheckSeq += 1
   checkingAccess.value = false
   fallbackArticle.value = null
+  if (loadedRole !== null && loadedRole !== targetRole) {
+    articles.value = []
+    loadedRole = targetRole
+  }
   loading.value = true
   listLoadError.value = ''
   slugCheckError.value = ''
@@ -250,11 +261,12 @@ async function loadDocs(): Promise<void> {
   try {
     const [nextCategories, nextArticles] = await Promise.all([
       props.repository.listCategories(),
-      props.repository.listArticles({ role: authStore.systemRole }),
+      props.repository.listArticles({ role: targetRole }),
     ])
     if (seq !== loadSeq) return
     categories.value = nextCategories
     articles.value = sortDocArticles(nextArticles)
+    loadedRole = targetRole
 
     if (activeArticle.value) {
       ensureCategoryExpanded(activeArticle.value.categoryId)
@@ -262,6 +274,8 @@ async function loadDocs(): Promise<void> {
       ensureCategoryExpanded(activeCategoryId.value)
     }
 
+    //列表数据就绪后立即结束列表 loading，避免后续单篇权限探查期间路由切换被 watch 跳过
+    loading.value = false
     await verifyHiddenSlugAccess()
     if (seq !== loadSeq) return
     if (route.hash && activeArticle.value) {
@@ -314,8 +328,22 @@ function handleBackToList(): void {
   void router.push('/docs')
 }
 
+function clearPopStateResetTimer(): void {
+  if (popStateResetTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(popStateResetTimer)
+    popStateResetTimer = null
+  }
+}
+
 function handlePopState(): void {
   skipNextScrollReset = true
+  clearPopStateResetTimer()
+  if (typeof window !== 'undefined') {
+    popStateResetTimer = window.setTimeout(() => {
+      popStateResetTimer = null
+      skipNextScrollReset = false
+    }, 0)
+  }
 }
 
 function handleTocMediaChange(event: MediaQueryListEvent): void {
@@ -338,14 +366,31 @@ function scrollToRouteHash(): boolean {
   return false
 }
 
-async function syncDocsScrollPosition(): Promise<void> {
+function handleTocSelectHeading(headingId: string): void {
+  const nextHash = `#${headingId}`
+  if (route.hash === nextHash) return
+  skipNextHashScroll = true
+  void router.replace({
+    path: route.path,
+    query: route.query,
+    hash: nextHash,
+  })
+}
+
+async function syncDocsScrollPosition(onlyHashChanged = false): Promise<void> {
   if (typeof window === 'undefined') return
+  if (skipNextHashScroll && onlyHashChanged) {
+    skipNextHashScroll = false
+    return
+  }
+  skipNextHashScroll = false
+  pendingHashScroll = false
   if (skipNextScrollReset) {
     skipNextScrollReset = false
+    clearPopStateResetTimer()
     return
   }
 
-  pendingHashScroll = false
   const hasHash = Boolean(route.hash && route.hash.startsWith('#') && route.hash.length > 1)
   if (hasHash) {
     await nextTick()
@@ -370,12 +415,15 @@ function handlePaneAfterEnter(): void {
   docTocRef.value?.refresh()
 }
 
-//随路由变化自动展开目录、复位滚动并复核访问权限（列表初次加载期间由 loadDocs 统一触发）
+//随路由变化自动展开目录、复位滚动并复核访问权限（仅 slug 或匹配文章变化时复查，避免改 hash 重复请求）
 watch(
   [activeArticle, activeCategoryId, activeSlug, () => route.hash],
-  ([article, categoryId, nextSlug, nextHash], [, prevCategoryId, prevSlug, prevHash]) => {
-    slugCheckError.value = ''
+  ([article, categoryId, nextSlug, nextHash], [prevArticle, prevCategoryId, prevSlug, prevHash]) => {
+    const targetChanged = nextSlug !== prevSlug || article !== prevArticle
     if (nextSlug !== prevSlug) {
+      slugCheckError.value = ''
+      accessCheckSeq += 1
+      checkingAccess.value = false
       fallbackArticle.value = null
     }
     if (article) {
@@ -384,9 +432,11 @@ watch(
       ensureCategoryExpanded(categoryId)
     }
     if (nextSlug !== prevSlug || categoryId !== prevCategoryId || nextHash !== prevHash) {
-      void syncDocsScrollPosition()
+      const onlyHashChanged =
+        nextSlug === prevSlug && categoryId === prevCategoryId && nextHash !== prevHash
+      void syncDocsScrollPosition(onlyHashChanged)
     }
-    if (loading.value) return
+    if (loading.value || !targetChanged) return
     void verifyHiddenSlugAccess()
   },
 )
@@ -404,7 +454,7 @@ onMounted(() => {
   if (typeof window !== 'undefined') {
     window.addEventListener('popstate', handlePopState)
     if (typeof window.matchMedia === 'function') {
-      tocMediaQuery = window.matchMedia('(min-width: 1121px)')
+      tocMediaQuery = window.matchMedia('(min-width: 1120px)')
       isWideViewport.value = tocMediaQuery.matches
       tocMediaQuery.addEventListener?.('change', handleTocMediaChange)
     }
@@ -413,6 +463,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  loadSeq += 1
+  accessCheckSeq += 1
+  pendingHashScroll = false
+  clearPopStateResetTimer()
   if (typeof window !== 'undefined') {
     window.removeEventListener('popstate', handlePopState)
   }
@@ -440,7 +494,11 @@ onBeforeUnmount(() => {
               >
                 {{ item.label }}
               </RouterLink>
-              <span v-else class="ui-type-support font-semibold text-ink!">
+              <span
+                v-else
+                class="ui-type-support font-semibold text-ink!"
+                :aria-current="last ? 'page' : undefined"
+              >
                 {{ item.label }}
               </span>
             </template>
@@ -450,9 +508,9 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-3">
           <RouterLink
             to="/"
-            class="ui-type-support inline-flex items-center border border-line bg-subtle px-3 py-1 text-accent! no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            class="ui-type-meta inline-flex items-center border border-line bg-subtle px-3 py-2 text-accent! no-underline transition-[border-color,background-color] duration-180 hover:border-accent hover:bg-hover hover:underline focus-visible:border-accent focus-visible:bg-hover focus-visible:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
           >
-            返回应用
+            返回个人计划
           </RouterLink>
           <ThemeSwitcher />
           <AccountMenu compact />
@@ -485,6 +543,7 @@ onBeforeUnmount(() => {
                 state="internal_server_error"
                 eyebrow="LOAD ERROR"
                 title="文档加载失败QAQ"
+                title-tag="h1"
                 :description="activeError"
               >
                 <template #actions>
@@ -510,9 +569,11 @@ onBeforeUnmount(() => {
               <div
                 v-else-if="activeSlug && (loading || checkingAccess)"
                 key="doc-loading-placeholder"
-                class="min-h-60"
+                class="rounded-ui border border-line bg-paper p-6"
                 aria-busy="true"
-              />
+              >
+                <UiSkeleton :rows="6" animated title />
+              </div>
 
               <div
                 v-else-if="activeSlug && accessDenied"
@@ -523,6 +584,7 @@ onBeforeUnmount(() => {
                   state="illegal_action"
                   eyebrow="403 / ACCESS DENIED"
                   title="暂无访问权限呢喵"
+                  title-tag="h1"
                   :description="
                     accessDeniedMessage ||
                     '该文档仅限管理员查看，如果你认为自己需要访问，请联系管理员。'
@@ -545,6 +607,7 @@ onBeforeUnmount(() => {
                   state="not_found"
                   eyebrow="404 / NOT FOUND"
                   title="未找到该文档>_<"
+                  title-tag="h1"
                   description="貌似并没有与之相匹配的项目呢，请返回帮助文档目录继续查阅=_="
                 >
                   <template #actions>
@@ -553,6 +616,15 @@ onBeforeUnmount(() => {
                     </UiButton>
                   </template>
                 </StateCharacterCard>
+              </div>
+
+              <div
+                v-else-if="loading && articles.length === 0"
+                key="list-loading-placeholder"
+                class="rounded-ui border border-line bg-paper p-6"
+                aria-busy="true"
+              >
+                <UiSkeleton :rows="6" animated title />
               </div>
 
               <div v-else :key="`list-${activeCategoryId ?? 'all'}`" class="flex flex-col gap-5">
@@ -613,6 +685,7 @@ onBeforeUnmount(() => {
           v-if="showToc && isWideViewport"
           ref="docTocRef"
           :headings="renderedArticle.headings"
+          @select-heading="handleTocSelectHeading"
         />
       </div>
       <UiBackTop label="返回顶部" />
@@ -643,7 +716,7 @@ onBeforeUnmount(() => {
   transform: translateY(-4px);
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1119.98px) {
   .docs-workspace--with-toc :deep(.docs-toc) {
     display: none;
   }

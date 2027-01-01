@@ -2,13 +2,14 @@
 //单篇 Markdown 帮助文档阅读器与导航
 //二期接后端文档时保持渲染与权限标签不变。
 
-import { computed } from 'vue'
-import { RouterLink } from 'vue-router'
+import { computed, ref } from 'vue'
+import { RouterLink, useRouter } from 'vue-router'
 import { UiButton, UiDivider, UiTag, UiText, UiTitle } from 'photstatt-ui'
 
 import type { DocArticle } from '@/types/Docs'
 import { countArticleWords, type AdjacentDocArticles } from '@/utils/docs'
 import { sanitizeDocHtml } from '@/utils/markdown'
+import { isSafeRootRelativePath } from '@/utils/url'
 import DocCoverArtwork from './DocCoverArtwork.vue'
 import DocMetaBar from './DocMetaBar.vue'
 
@@ -31,7 +32,9 @@ const emit = defineEmits<{
   (e: 'back'): void
 }>()
 
-//派生正文字数、封面角标与安全 HTML（本地已净化结果跳过重复 DOMPurify 解析，外部直出 HTML 仍走统一净化）
+//初始化路由实例并派生正文字数、封面角标与安全 HTML（本地已净化结果跳过重复 DOMPurify 解析，外部直出 HTML 仍走统一净化）
+const router = useRouter()
+const markdownBodyRef = ref<HTMLElement | null>(null)
 const wordCount = computed(() => countArticleWords(props.article))
 const coverEyebrow = computed(() =>
   props.article.pinned ? `${props.categoryLabel} · 置顶` : props.categoryLabel,
@@ -39,6 +42,54 @@ const coverEyebrow = computed(() =>
 const sanitizedHtml = computed(() =>
   props.trustedHtml ? props.renderedHtml : sanitizeDocHtml(props.renderedHtml),
 )
+
+//拦截正文内页内锚点与站内根路径链接，避免触发 SPA 整页重载
+function handleMarkdownClick(event: MouseEvent): void {
+  if (
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  ) {
+    return
+  }
+
+  const target = event.target
+  const anchor = target instanceof Element ? target.closest('a') : null
+  if (!anchor || anchor.hasAttribute('download')) return
+
+  const linkTarget = anchor.getAttribute('target')?.trim() ?? ''
+  if (linkTarget && linkTarget !== '_self') return
+
+  const href = anchor.getAttribute('href')?.trim() ?? ''
+  if (!href) return
+
+  if (href.startsWith('#')) {
+    event.preventDefault()
+    const rawId = href.slice(1)
+    let id = rawId
+    try {
+      id = decodeURIComponent(rawId)
+    } catch {
+      id = rawId
+    }
+    //仅允许滚动至文章正文容器内以 doc-heading- 开头的标题锚点，防止误滚向外部壳层节点
+    if (!id || !id.startsWith('doc-heading-')) return
+    const container = markdownBodyRef.value
+    const element = document.getElementById(id)
+    if (!element || !container || !container.contains(element)) return
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+    element.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+    return
+  }
+
+  if (isSafeRootRelativePath(href)) {
+    event.preventDefault()
+    void router.push(href)
+  }
+}
 </script>
 
 <template>
@@ -82,8 +133,10 @@ const sanitizedHtml = computed(() =>
     </div>
 
     <div
+      ref="markdownBodyRef"
       class="doc-reader__markdown flex flex-col gap-4 break-words leading-[1.8] text-muted-strong"
       v-html="sanitizedHtml"
+      @click="handleMarkdownClick"
     />
 
     <UiDivider />
@@ -91,7 +144,7 @@ const sanitizedHtml = computed(() =>
     <nav class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1" aria-label="相邻文档导航">
       <RouterLink
         v-if="adjacent.prev"
-        :to="`/docs/${adjacent.prev.slug}`"
+        :to="{ name: 'docs-detail', params: { slug: adjacent.prev.slug } }"
         class="doc-reader__pager-link flex flex-col gap-1 rounded-ui border border-line bg-subtle px-4 py-3 text-inherit no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
       >
         <UiText level="meta" tag="span" class="m-0 text-accent!">← 上一篇</UiText>
@@ -103,7 +156,7 @@ const sanitizedHtml = computed(() =>
 
       <RouterLink
         v-if="adjacent.next"
-        :to="`/docs/${adjacent.next.slug}`"
+        :to="{ name: 'docs-detail', params: { slug: adjacent.next.slug } }"
         class="doc-reader__pager-link flex flex-col gap-1 rounded-ui border border-line bg-subtle px-4 py-3 text-right text-inherit no-underline transition-[border-color,background-color] duration-120 hover:border-accent hover:bg-hover focus-visible:border-accent focus-visible:bg-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring max-[640px]:text-left"
       >
         <UiText level="meta" tag="span" class="m-0 text-accent!">下一篇 →</UiText>

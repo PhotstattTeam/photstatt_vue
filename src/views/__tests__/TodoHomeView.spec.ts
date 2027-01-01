@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocalPlanGroupRepository } from '@/repositories/local-plan-group-repository'
 import { LocalPlanRepository } from '@/repositories/local-plan-repository'
 import PersonalGanttView from '@/components/todo/PersonalGanttView.vue'
+import { useAuthStore } from '@/stores/auth'
 import type { AssignedProjectPlan } from '@/types/TodoConstant'
+import { readWorkspaceFilterState } from '@/utils/plan-filter'
 import { writeSession } from '@/utils/session'
 import TodoHomeView from '../TodoHomeView.vue'
 
@@ -58,6 +60,7 @@ describe('TodoHomeView search and date filter', () => {
 
   beforeEach(() => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     writeSession({ email, displayName: '检索测试用户' })
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(localTime(2026, 6, 15, 10, 0))
@@ -126,7 +129,7 @@ describe('TodoHomeView search and date filter', () => {
     expect(wrapper.find('.ui-card--popout').exists()).toBe(true)
     const sticker = wrapper.find('.todo-search-empty .state-character__image')
     expect(sticker.exists()).toBe(true)
-    expect(sticker.attributes('src')).toBe('/state/NotFound-ren.png')
+    expect(sticker.attributes('src')).toBe('/state/NotFound-ren.webp')
 
     const resetBtn = wrapper
       .findAll('button')
@@ -418,5 +421,196 @@ describe('TodoHomeView search and date filter', () => {
     expect(ganttWrapper.emitted('select-plan')).toHaveLength(1)
     expect(ganttWrapper.emitted('reschedule-plan')).toBeUndefined()
     ganttWrapper.unmount()
+  })
+
+  it('persists filters across remount within session and clears them on logout', async () => {
+    const groupRepo = new LocalPlanGroupRepository(email)
+    const dailyGroup = await groupRepo.create({ name: '日常组' })
+    const planRepo = new LocalPlanRepository(email)
+    await planRepo.create({
+      title: '完成文档校对',
+      note: '检查链接',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'in_progress',
+      groupId: dailyGroup.id,
+      tags: [{ label: '重点', color: '#2563EB' }],
+    })
+    await planRepo.create({
+      title: '归档旧邮件',
+      note: '',
+      startAt: localTime(2026, 6, 16, 10, 0),
+      endAt: localTime(2026, 6, 16, 11, 0),
+      status: 'completed',
+      groupId: null,
+    })
+
+    const firstWrapper = await mountTodoHomeView()
+    await firstWrapper.find('.todo-toolbar input[type="search"]').setValue('文档')
+    const groupChip = firstWrapper
+      .findAll('.todo-group-chip')
+      .find((node) => node.text().includes('日常组'))
+    expect(groupChip).toBeDefined()
+    await groupChip!.trigger('click')
+    const tagChip = firstWrapper
+      .findAll('.todo-tag-bar .plan-tag')
+      .find((node) => node.text().includes('重点'))
+    expect(tagChip).toBeDefined()
+    await tagChip!.trigger('click')
+    await firstWrapper.find('select[aria-label="按来源筛选"]').setValue('personal')
+    await firstWrapper.find('select[aria-label="按状态筛选"]').setValue('in_progress')
+    await flushPromises()
+
+    expect(firstWrapper.findAll('.todo-item')).toHaveLength(1)
+    firstWrapper.unmount()
+
+    //模拟切换页面返回或刷新后重新挂载，所有筛选条件应从 sessionStorage 恢复且不被首屏空数组误清
+    const remountWrapper = await mountTodoHomeView()
+    expect(
+      (remountWrapper.find('.todo-toolbar input[type="search"]').element as HTMLInputElement).value,
+    ).toBe('文档')
+    expect(
+      (remountWrapper.find('select[aria-label="按来源筛选"]').element as HTMLSelectElement).value,
+    ).toBe('personal')
+    expect(
+      (remountWrapper.find('select[aria-label="按状态筛选"]').element as HTMLSelectElement).value,
+    ).toBe('in_progress')
+    expect(remountWrapper.findAll('.todo-item')).toHaveLength(1)
+    expect(remountWrapper.find('.todo-item__title').text()).toBe('完成文档校对')
+
+    //退出登录后清除当前会话筛选键
+    const authStore = useAuthStore()
+    authStore.logout()
+    await flushPromises()
+    expect(readWorkspaceFilterState(email)).toEqual({
+      keyword: '',
+      date: null,
+      tag: null,
+      groupId: null,
+      source: 'all',
+      status: 'all',
+    })
+    remountWrapper.unmount()
+  })
+
+  it('opens editor drawer on row click and isolates nested interactive controls', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal ??= function showModal() {
+        this.setAttribute('open', '')
+      }
+      HTMLDialogElement.prototype.close ??= function close() {
+        this.removeAttribute('open')
+      }
+    }
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '整行点击测试计划',
+      note: '测试事件隔离',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 12, 0),
+      status: 'not_started',
+      tags: [{ label: '可筛选', color: '#2563EB' }],
+      images: [{ src: 'https://example.com/row-click.png', name: 'row-click.png' }],
+    })
+
+    const wrapper = await mountTodoHomeView()
+    const row = wrapper.find('.todo-item')
+    expect(row.exists()).toBe(true)
+
+    //点击行内标签只切换筛选，不误打开编辑抽屉
+    await row.find('.todo-item__tags .plan-tag').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(false)
+
+    //点击缩略图只打开大图预览，不误打开编辑抽屉
+    await row.find('.todo-item__thumb-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(false)
+    expect(wrapper.find('.ui-image-preview__img').exists()).toBe(true)
+
+    //点击整行空白区域打开编辑抽屉
+    await row.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('collapses subtasks by default, expands inline on toggle, updates status and progress immediately, and supports overflow reveal', async () => {
+    if (typeof HTMLDialogElement !== 'undefined') {
+      HTMLDialogElement.prototype.showModal ??= function showModal() {
+        this.setAttribute('open', '')
+      }
+      HTMLDialogElement.prototype.close ??= function close() {
+        this.removeAttribute('open')
+      }
+    }
+
+    const repo = new LocalPlanRepository(email)
+    await repo.create({
+      title: '含多项子任务的计划',
+      note: '',
+      startAt: localTime(2026, 6, 15, 11, 0),
+      endAt: localTime(2026, 6, 15, 14, 0),
+      status: 'in_progress',
+      tasks: [
+        { title: '子任务 1', status: 'completed' },
+        { title: '子任务 2', status: 'todo' },
+        { title: '子任务 3', status: 'todo' },
+        { title: '子任务 4', status: 'todo' },
+        { title: '子任务 5', status: 'todo' },
+        { title: '子任务 6', status: 'todo' },
+        { title: '子任务 7', status: 'todo' },
+      ],
+    })
+
+    const wrapper = await mountTodoHomeView()
+    const toggleBtn = wrapper.find('.todo-item__task-toggle')
+    expect(toggleBtn.exists()).toBe(true)
+    expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+    expect(toggleBtn.text()).toContain('任务 1/7')
+    expect(wrapper.find('.inline-task-list').exists()).toBe(false)
+
+    //点击任务计数展开子任务，不误开抽屉；默认仅展示前 5 条
+    await toggleBtn.trigger('click')
+    await flushPromises()
+    expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(false)
+    expect(wrapper.findAll('.inline-task-row')).toHaveLength(5)
+    const moreBtn = wrapper.find('.inline-task-list__more')
+    expect(moreBtn.exists()).toBe(true)
+    expect(moreBtn.text()).toContain('展开剩余 2 项')
+
+    //点击展开剩余项后显示全部 7 条
+    await moreBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.inline-task-row')).toHaveLength(7)
+
+    //勾选第 2 条子任务复选框：即时变为已完成并同步进度（2/7 = 29%），不弹成功 Toast
+    const secondRow = wrapper.findAll('.inline-task-row')[1]!
+    await secondRow.find('input[type="checkbox"]').setValue(true)
+    await flushPromises()
+    expect(wrapper.text()).toContain('任务 2/7')
+    expect(wrapper.text()).toContain('进度 29%')
+    expect(wrapper.find('.ui-message').exists()).toBe(false)
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(false)
+
+    //点击第 3 条右侧三态按钮：todo -> in_progress -> completed
+    const thirdStatusBtn = wrapper.findAll('.inline-task-row')[2]!.find('.inline-task-row__status')
+    expect(thirdStatusBtn.text()).toContain('待办')
+    await thirdStatusBtn.trigger('click')
+    await flushPromises()
+    expect(
+      wrapper.findAll('.inline-task-row')[2]!.find('.inline-task-row__status').text(),
+    ).toContain('进行中')
+    await wrapper.findAll('.inline-task-row')[2]!.find('.inline-task-row__status').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('任务 3/7')
+
+    //点击「在抽屉中管理」打开编辑抽屉
+    await wrapper.find('.inline-task-list__manage').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ui-drawer[open]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

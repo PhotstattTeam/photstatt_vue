@@ -7,6 +7,7 @@ import { UiText } from 'photstatt-ui'
 
 import type { FriendLinkItem, FriendLinkState } from '@/types/Friends'
 import { isSafeFriendAvatar, resolveFriendLinkState } from '@/utils/friends'
+import { resolveAppAssetPath } from '@/utils/url'
 
 //声明单条友链数据入参
 const props = defineProps<{
@@ -28,7 +29,9 @@ watch(
 //派生友链展示状态与有效图标地址
 const linkState = computed<FriendLinkState>(() => resolveFriendLinkState(props.item))
 const resolvedAvatar = computed(() =>
-  !avatarFailed.value && isSafeFriendAvatar(props.item.avatar) ? props.item.avatar!.trim() : '',
+  !avatarFailed.value && isSafeFriendAvatar(props.item.avatar)
+    ? resolveAppAssetPath(props.item.avatar!.trim())
+    : '',
 )
 const fallbackMonogram = computed(() => {
   const trimmed = props.item.name.trim()
@@ -38,7 +41,7 @@ const fallbackMonogram = computed(() => {
 //根据友链状态动态选择外层标签
 const wrapperComponent = computed(() => (linkState.value === 'active' ? 'a' : 'div'))
 
-//构造外链跳转或占位禁用属性
+//构造外链跳转或占位属性（占位非交互 div 不设置 aria-disabled）
 const wrapperAttrs = computed<Record<string, unknown>>(() => {
   if (linkState.value === 'active') {
     return {
@@ -47,7 +50,7 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
       rel: 'noopener noreferrer',
     }
   }
-  return { 'aria-disabled': 'true' }
+  return {}
 })
 //外链统一附带 noopener 与 noreferrer，防止新窗口反向访问原页面
 </script>
@@ -56,27 +59,28 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
   <component
     :is="wrapperComponent"
     v-bind="wrapperAttrs"
-    class="friend-card group flex min-h-60 min-w-0 flex-col items-center rounded-ui border border-line bg-paper px-5 py-6 text-center text-inherit no-underline shadow-[0_6px_20px_rgb(0_0_0/0.06)] transition-[border-color,transform,box-shadow] duration-180 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-[0_8px_24px_rgb(0_0_0/0.3)] motion-reduce:transform-none motion-reduce:transition-none"
+    class="friend-card group flex min-h-60 min-w-0 flex-col items-center rounded-ui border border-line px-5 py-6 text-center text-inherit no-underline transition-[border-color,transform,box-shadow] duration-180 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transform-none motion-reduce:transition-none"
     :class="[
       `friend-card--${linkState}`,
       linkState === 'active'
-        ? 'hover:-translate-y-[3px] hover:border-accent hover:shadow-[0_12px_28px_rgb(0_0_0/0.1)] focus-visible:-translate-y-[3px] focus-visible:border-accent focus-visible:shadow-[0_12px_28px_rgb(0_0_0/0.1)] dark:hover:shadow-[0_14px_32px_rgb(0_0_0/0.42)] dark:focus-visible:shadow-[0_14px_32px_rgb(0_0_0/0.42)]'
+        ? 'bg-paper shadow-[0_6px_20px_rgb(0_0_0/0.06)] hover:-translate-y-[3px] hover:border-accent hover:shadow-[0_12px_28px_rgb(0_0_0/0.1)] focus-visible:-translate-y-[3px] focus-visible:border-accent focus-visible:shadow-[0_12px_28px_rgb(0_0_0/0.1)] dark:shadow-[0_8px_24px_rgb(0_0_0/0.3)] dark:hover:shadow-[0_14px_32px_rgb(0_0_0/0.42)] dark:focus-visible:shadow-[0_14px_32px_rgb(0_0_0/0.42)]'
         : 'cursor-default border-dashed bg-subtle shadow-none',
     ]"
   >
-    <div class="mb-4 flex size-20 flex-none items-center justify-center" aria-hidden="true">
+    <div class="mb-4 flex h-12 w-full max-w-44 flex-none items-center justify-center" aria-hidden="true">
       <img
         v-if="resolvedAvatar"
-        class="friend-card__avatar block h-auto max-h-full w-auto max-w-full rounded-ui object-contain"
+        class="friend-card__avatar block max-h-12 w-auto max-w-full rounded-ui object-contain"
         :src="resolvedAvatar"
         alt=""
         loading="lazy"
         decoding="async"
+        referrerpolicy="no-referrer"
         @error="avatarFailed = true"
       />
       <span
         v-else
-        class="friend-card__fallback ui-type-section flex size-16 items-center justify-center rounded-ui border border-line bg-subtle font-bold text-accent"
+        class="friend-card__fallback ui-type-section flex size-12 items-center justify-center rounded-ui border border-line bg-subtle font-bold text-accent"
       >
         {{ fallbackMonogram }}
       </span>

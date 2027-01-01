@@ -133,7 +133,6 @@ async function handleSubmit(): Promise<void> {
       if (isUnmounted) return
       captchaGateService.clearLoginFailures(email)
       captcha.invalidateTicket()
-      message.success('登录成功')
       const target = resolveSafeRedirect(route.query.redirect)
       await router.replace(target)
     } catch (error: unknown) {
@@ -166,13 +165,6 @@ async function handleSubmit(): Promise<void> {
     description="使用本地账号登录，管理你的个人 Todo 计划。"
   >
         <UiAlert
-          class="mt-5"
-          type="info"
-          title="本地演示账号"
-          description="当前版本不连接后端，账号与计划仅保存在本机浏览器本地存储中；连续输错 2 次密码后将触发图像验证，未通过验证前无法直接登录。"
-        />
-
-        <UiAlert
           v-if="hasLoginTicket"
           class="mt-4"
           type="success"
@@ -190,6 +182,8 @@ async function handleSubmit(): Promise<void> {
 
         <UiForm
           ref="formRef"
+          class="mt-5"
+          novalidate
           :model="form"
           :rules="rules"
           label-placement="top"
@@ -214,7 +208,7 @@ async function handleSubmit(): Promise<void> {
               v-model="form.password"
               type="password"
               show-password-on="click"
-              placeholder="请输入密码（至少 8 字节）"
+              placeholder="请输入密码（至少 8 位）"
               :input-props="{ autocomplete: 'current-password' }"
               @update:model-value="submitError = ''"
             />
@@ -235,6 +229,10 @@ async function handleSubmit(): Promise<void> {
             </UiButton>
           </div>
         </UiForm>
+
+        <UiText level="meta" tag="p" class="mt-4 mb-0 text-center text-muted!">
+          数据仅保存在当前浏览器本地；连续输错 2 次密码将触发图像验证。
+        </UiText>
 
         <template #footer>
           <UiText level="support" tag="span">还没有本地账号？</UiText>

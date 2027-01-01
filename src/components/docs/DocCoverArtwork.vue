@@ -58,8 +58,9 @@ watch(
       class="doc-cover__image block size-full object-cover"
       :src="safeCoverImage"
       :alt="`${title} 封面`"
-      loading="lazy"
+      :loading="banner ? 'eager' : 'lazy'"
       decoding="async"
+      referrerpolicy="no-referrer"
       @error="imageFailed = true"
     />
 
@@ -68,8 +69,6 @@ watch(
       class="doc-cover__art relative flex size-full items-center justify-center"
       aria-hidden="true"
     >
-      <div class="doc-cover__grid-bg absolute inset-0 opacity-55" />
-
       <svg
         v-if="variant === 'blueprint'"
         class="doc-cover__svg relative z-[1] size-full transition-transform duration-180"
@@ -177,7 +176,7 @@ watch(
 </template>
 
 <style scoped>
-/*仅保留 SVG 封面渐变、点阵背景与矢量线条配色*/
+/*仅保留 SVG 封面渐变与矢量线条配色*/
 .doc-cover__art {
   background: linear-gradient(
     135deg,
@@ -194,13 +193,6 @@ watch(
     var(--ui-surface-subtle) 60%,
     var(--ui-color-paper) 100%
   );
-}
-
-.doc-cover__grid-bg {
-  background-image:
-    linear-gradient(to right, var(--ui-color-line-soft) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--ui-color-line-soft) 1px, transparent 1px);
-  background-size: 24px 24px;
 }
 
 .doc-cover__stroke {

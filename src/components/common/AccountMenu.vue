@@ -2,13 +2,12 @@
 //侧边栏与顶栏账号菜单及角色标识组件
 //二期新增个人设置入口时扩展菜单项列表。
 
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   UiDropdown,
   UiTag,
   UiText,
-  useMessage,
   type DropdownKey,
   type DropdownOption,
   type FloatingPlacement,
@@ -35,17 +34,34 @@ const ACCOUNT_MENU_OPTIONS: DropdownOption[] = [
   },
 ]
 
-//初始化路由、认证状态与消息提示
+//初始化路由与认证状态
 const router = useRouter()
 const authStore = useAuthStore()
-const message = useMessage()
 const menuOpen = ref(false)
+const isCompactViewport = ref(false)
+let compactMediaQuery: MediaQueryList | null = null
 
-//按展示形态计算下拉菜单弹出方向
+function handleCompactMediaChange(event: MediaQueryListEvent): void {
+  isCompactViewport.value = event.matches
+}
+
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  compactMediaQuery = window.matchMedia('(max-width: 768px)')
+  isCompactViewport.value = compactMediaQuery.matches
+  compactMediaQuery.addEventListener?.('change', handleCompactMediaChange)
+})
+
+onBeforeUnmount(() => {
+  compactMediaQuery?.removeEventListener?.('change', handleCompactMediaChange)
+  compactMediaQuery = null
+})
+
+//按展示形态与视口宽度计算下拉菜单弹出方向（窄屏向下弹出避免遮挡按钮）
 const dropdownPlacement = computed<FloatingPlacement>(() =>
-  props.compact ? 'bottom-end' : 'right-end',
+  props.compact || isCompactViewport.value ? 'bottom-end' : 'right-end',
 )
-//侧边栏模式向右弹出，顶栏紧凑模式向下右对齐避免溢出视口
+//桌面侧边栏模式向右弹出，顶栏紧凑模式与移动端向下右对齐避免覆盖触发按钮
 
 //派生账号主展示名与读屏标签
 const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
@@ -69,13 +85,12 @@ async function handleSelect(key: DropdownKey): Promise<void> {
   loggingOut = true
   try {
     authStore.logout()
-    message.info('已退出登录')
     await router.replace('/login')
   } finally {
     loggingOut = false
   }
 }
-//本组件位于 UiMessageProvider 内层，用 replace 防止退出后按后退回跳
+//退出后立即跳回登录页，用 replace 防止按浏览器后退回跳
 </script>
 
 <template>

@@ -44,11 +44,11 @@ const titleText = computed(() => {
 
 <template>
   <span
-    class="plan-source-badge ui-type-meta inline-flex max-w-full items-center gap-1 rounded-tag border px-2 py-0.5 leading-tight"
+    class="plan-source-badge ui-type-meta inline-flex max-w-full items-center gap-1 leading-tight"
     :class="
       source === 'project'
-        ? 'plan-source-badge--project border-accent/60 bg-accent/12 text-accent!'
-        : 'plan-source-badge--personal border-line bg-subtle text-muted-strong!'
+        ? 'plan-source-badge--project rounded-tag border border-accent/60 bg-accent/12 px-2 py-0.5 text-accent!'
+        : 'plan-source-badge--personal text-muted!'
     "
     :title="titleText"
   >

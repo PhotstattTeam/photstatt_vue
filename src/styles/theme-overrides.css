@@ -13,6 +13,59 @@
   --ak-dialog-signal: var(--ui-color-accent);
   --ak-dialog-info: var(--ui-color-accent);
 }
+
+/*修复浅色全局主题下深色底弹窗与抽屉内部控件的对比度*/
+.ui-modal .ui-empty,
+.ui-drawer .ui-empty {
+  border-color: color-mix(in srgb, var(--ui-color-text-on-dark) 26%, transparent);
+}
+
+.ui-modal .ui-empty__text,
+.ui-drawer .ui-empty__text {
+  color: color-mix(in srgb, var(--ui-color-text-on-dark) 74%, transparent);
+}
+
+.ui-modal .ui-input-number__button,
+.ui-drawer .ui-input-number__button {
+  color: var(--ui-color-text-on-dark);
+  background: color-mix(in srgb, var(--ui-color-text-on-dark) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ui-color-text-on-dark) 30%, transparent);
+}
+
+.ui-modal .ui-input-number__button:hover:not(:disabled),
+.ui-drawer .ui-input-number__button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-color-accent) 28%, transparent);
+}
+
+.ui-modal .ui-input-number__input,
+.ui-drawer .ui-input-number__input {
+  border-color: color-mix(in srgb, var(--ui-color-text-on-dark) 30%, transparent);
+}
+
+.ui-modal .ui-button--primary,
+.ui-drawer .ui-button--primary {
+  color: var(--ui-color-text-on-dark);
+  background: var(--ui-color-accent);
+  border-color: var(--ui-color-accent);
+}
+
+.ui-modal .ui-button--primary:disabled,
+.ui-drawer .ui-button--primary:disabled {
+  color: color-mix(in srgb, var(--ui-color-text-on-dark) 72%, transparent);
+  background: color-mix(in srgb, var(--ui-color-text-on-dark) 16%, transparent);
+  border-color: color-mix(in srgb, var(--ui-color-text-on-dark) 28%, transparent);
+  opacity: 0.72;
+}
+
+.ui-modal .ui-button--tertiary:not(.ui-button--error),
+.ui-drawer .ui-button--tertiary:not(.ui-button--error) {
+  color: var(--ui-color-text-on-dark);
+}
+
+.ui-modal .ui-button--tertiary:not(.ui-button--error):disabled,
+.ui-drawer .ui-button--tertiary:not(.ui-button--error):disabled {
+  color: color-mix(in srgb, var(--ui-color-text-on-dark) 38%, transparent);
+}
 /*理性蓝、深冷暗色、卡片动态斜纹与按压手感现由 photstatt-ui 原生提供*/
 
 /*旧版浏览器抽屉与弹窗打开渐入关键帧*/

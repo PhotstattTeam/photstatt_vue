@@ -201,7 +201,9 @@ export interface AssignedProjectPlan {
   subProjectName: string
   projectArchived?: boolean
   issueId?: string | null
+  issueTitle?: string | null
   assigneeEmail?: string | null
+  assigneeName?: string | null
   progress?: number
   progressManualOverride?: boolean
   tasks?: PlanTask[]
@@ -211,6 +213,12 @@ export interface AssignedProjectPlan {
 
 //个人工作区统一展示的计划联合类型（个人自建 + 项目分配）
 export type PersonalWorkspacePlan = PersonalPlan | AssignedProjectPlan
+
+//计划与任务负责人选择项
+export interface PlanMemberOption {
+  email: string
+  displayName?: string
+}
 
 //个人计划新建与更新入参类型
 export interface PersonalPlanInput {

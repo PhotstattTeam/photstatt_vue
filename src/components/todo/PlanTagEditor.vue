@@ -71,7 +71,15 @@ function reset(): void {
   tagFeedback.value = ''
 }
 
+function handleTagDraftUpdate(value: string): void {
+  tagFeedback.value = ''
+  if (value.trim() && editingTagId.value !== null) {
+    editingTagId.value = null
+  }
+}
+
 function handleTagColorUpdate(nextColor: string): void {
+  if (props.disabled) return
   const normalized = normalizeHexColor(nextColor, tagDraftColor.value)
   tagDraftColor.value = normalized
   tagFeedback.value = ''
@@ -146,6 +154,13 @@ function handleAddCustomTag(): void {
   ])
   editingTagId.value = null
   tagDraftLabel.value = ''
+}
+
+//拦截中文输入法组合态回车，避免确认候选词时误添加标签
+function handleTagDraftEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  handleAddCustomTag()
 }
 
 function handleToggleQuickTag(option: { label: string; color: string }): void {
@@ -235,8 +250,8 @@ defineExpose({
           :disabled="disabled || isTagAtLimit"
           placeholder="自定义标签，如：紧急但不重要"
           :input-props="{ 'aria-label': '自定义标签名称' }"
-          @update:model-value="tagFeedback = ''"
-          @keydown.enter.prevent="handleAddCustomTag"
+          @update:model-value="handleTagDraftUpdate"
+          @keydown.enter="handleTagDraftEnter"
         />
       </div>
       <UiButton
@@ -256,7 +271,7 @@ defineExpose({
         :swatches="[...PLAN_TAG_COLOR_SWATCHES]"
         show-hex
         size="small"
-        :disabled="disabled"
+        :disabled="disabled || (isTagAtLimit && !editingTag)"
         aria-label="自定义标签颜色"
         @update:model-value="handleTagColorUpdate"
       />
@@ -269,7 +284,7 @@ defineExpose({
 
     <p
       v-if="tagFeedback"
-      class="m-0 text-[var(--ui-font-size-xs)] leading-[1.4] text-danger"
+      class="m-0 text-[length:var(--ui-font-size-xs)] leading-[1.4] text-danger"
       role="alert"
     >
       {{ tagFeedback }}

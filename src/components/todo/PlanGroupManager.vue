@@ -2,7 +2,7 @@
 //个人计划组管理弹窗：支持自建计划组的新增、重命名、上下排序与删除
 //删除计划组不删除组内计划，原组内计划自动归入“未分组”；二期保留弹窗交互不动。
 
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   UiAlert,
   UiButton,
@@ -10,10 +10,8 @@ import {
   UiIcon,
   UiInput,
   UiModal,
-  UiPopconfirm,
   UiTag,
   UiText,
-  useMessage,
 } from 'photstatt-ui'
 
 import { PlanGroupRepositoryError } from '@/repositories/plan-repository'
@@ -33,19 +31,37 @@ const emit = defineEmits<{
 
 const authStore = useAuthStore()
 const todoStore = useTodoStore()
-const message = useMessage()
 let isUnmounted = false
 
 onBeforeUnmount(() => {
   isUnmounted = true
 })
 
-//维护新建/重命名草稿、防重入锁与错误反馈
+//维护新建/重命名/内联删除确认草稿、防重入锁与错误反馈
 const newGroupName = ref('')
 const editingId = ref<string | null>(null)
 const editingName = ref('')
-const busy = ref(false)
+const confirmingDeleteId = ref<string | null>(null)
+const busyAction = ref<'create' | 'rename' | 'move' | 'remove' | null>(null)
+const busy = computed(() => busyAction.value !== null)
 const actionError = ref('')
+let mutationSeq = 0
+let renameInputRef: { focus?: () => void } | null = null
+
+function setRenameInputRef(groupId: string, el: unknown): void {
+  if (editingId.value !== groupId) return
+  renameInputRef =
+    el && typeof el === 'object' && 'focus' in el && typeof (el as { focus?: unknown }).focus === 'function'
+      ? (el as { focus: () => void })
+      : null
+}
+
+//拦截中文输入法组合态回车，避免确认候选词时误提交新建计划组
+function handleCreateEnter(event: KeyboardEvent): void {
+  if (event.isComposing) {
+    event.preventDefault()
+  }
+}
 
 //统计每个自建计划组下的计划数量
 const planCountByGroupId = computed(() => {
@@ -69,20 +85,22 @@ const ungroupedCount = computed(() => {
 
 const reachedMaxGroups = computed(() => todoStore.groups.length >= MAX_PLAN_GROUP_COUNT)
 
-//弹窗打开/关闭时重置草稿与报错
-watch(
-  () => props.show,
-  (visible) => {
-    actionError.value = ''
-    if (!visible) {
-      newGroupName.value = ''
-      editingId.value = null
-      editingName.value = ''
-      return
-    }
-    void todoStore.loadGroups({ silent: true }).catch(() => {})
-  },
-)
+//弹窗打开/关闭或切号时作废在途序号并重置全部草稿、报错与忙碌锁
+watch([() => props.show, () => authStore.currentEmail], ([visible]) => {
+  actionError.value = ''
+  if (!visible) {
+    mutationSeq += 1
+    busyAction.value = null
+    newGroupName.value = ''
+    editingId.value = null
+    editingName.value = ''
+    confirmingDeleteId.value = null
+    return
+  }
+  mutationSeq += 1
+  busyAction.value = null
+  void todoStore.loadGroups({ silent: true }).catch(() => {})
+})
 
 //弹窗开关控制与统一错误文案格式化
 function handleShowChange(nextShow: boolean): void {
@@ -112,32 +130,46 @@ async function handleCreate(): Promise<void> {
     return
   }
 
+  const seq = ++mutationSeq
   const emailSnapshot = authStore.currentEmail
-  busy.value = true
+  busyAction.value = 'create'
   try {
     await todoStore.createGroup(trimmed)
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return
     newGroupName.value = ''
-    message.success('计划组已创建')
   } catch (error: unknown) {
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return
     actionError.value = formatError(error, '创建计划组失败，请稍后重试')
   } finally {
-    busy.value = false
+    if (seq === mutationSeq) {
+      busyAction.value = null
+    }
   }
 }
 
 //进入/取消/确认计划组内联重命名
 function startRename(id: string, currentName: string): void {
   actionError.value = ''
+  confirmingDeleteId.value = null
   editingId.value = id
   editingName.value = currentName
+  void nextTick(() => {
+    renameInputRef?.focus?.()
+  })
 }
 
 function cancelRename(): void {
   actionError.value = ''
   editingId.value = null
   editingName.value = ''
+  renameInputRef = null
+}
+
+//拦截中文输入法组合态回车，避免确认候选词时误提交重命名
+function handleRenameEnter(id: string, event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  void confirmRename(id)
 }
 
 async function confirmRename(id: string): Promise<void> {
@@ -153,19 +185,21 @@ async function confirmRename(id: string): Promise<void> {
     return
   }
 
+  const seq = ++mutationSeq
   const emailSnapshot = authStore.currentEmail
-  busy.value = true
+  busyAction.value = 'rename'
   try {
     await todoStore.renameGroup(id, trimmed)
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return
     editingId.value = null
     editingName.value = ''
-    message.success('计划组已重命名')
   } catch (error: unknown) {
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return
     actionError.value = formatError(error, '重命名计划组失败，请稍后重试')
   } finally {
-    busy.value = false
+    if (seq === mutationSeq) {
+      busyAction.value = null
+    }
   }
 }
 
@@ -173,39 +207,61 @@ async function confirmRename(id: string): Promise<void> {
 async function handleMove(id: string, direction: 'up' | 'down'): Promise<void> {
   if (busy.value) return
   actionError.value = ''
+  const seq = ++mutationSeq
   const emailSnapshot = authStore.currentEmail
-  busy.value = true
+  busyAction.value = 'move'
   try {
     await todoStore.moveGroup(id, direction)
   } catch (error: unknown) {
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return
     actionError.value = formatError(error, '调整计划组顺序失败，请稍后重试')
   } finally {
-    busy.value = false
+    if (seq === mutationSeq) {
+      busyAction.value = null
+    }
   }
+}
+
+//内联两步确认删除计划组（避免深色模态框上叠层弹出白色气泡）
+function requestRemove(id: string): void {
+  if (busy.value) return
+  actionError.value = ''
+  editingId.value = null
+  editingName.value = ''
+  confirmingDeleteId.value = id
+}
+
+function cancelRemove(): void {
+  if (busy.value) return
+  confirmingDeleteId.value = null
 }
 
 //二次确认后删除计划组并把原组内计划归入“未分组”
 async function handleRemove(id: string): Promise<boolean> {
   if (busy.value) return false
   actionError.value = ''
+  const seq = ++mutationSeq
   const emailSnapshot = authStore.currentEmail
-  busy.value = true
+  busyAction.value = 'remove'
   try {
     await todoStore.removeGroup(id)
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return true
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return true
     if (editingId.value === id) {
       editingId.value = null
       editingName.value = ''
     }
-    message.success('计划组已删除，原组内计划已移入“未分组”')
+    if (confirmingDeleteId.value === id) {
+      confirmingDeleteId.value = null
+    }
     return true
   } catch (error: unknown) {
-    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return false
+    if (isUnmounted || seq !== mutationSeq || authStore.currentEmail !== emailSnapshot) return false
     actionError.value = formatError(error, '删除计划组失败，请稍后重试')
     return false
   } finally {
-    busy.value = false
+    if (seq === mutationSeq) {
+      busyAction.value = null
+    }
   }
 }
 </script>
@@ -222,9 +278,8 @@ async function handleRemove(id: string): Promise<boolean> {
     @update:show="handleShowChange"
   >
     <div class="flex flex-col gap-4" @click.stop>
-      <UiText level="support" tag="p" class="m-0 text-on-dark/72!">
-        创建多个自建计划组（如“日常计划”“学习安排”）归类个人计划。删除计划组不会删除计划，原组内计划将自动移入“未分组”（当前未分组
-        {{ ungroupedCount }} 条）。
+      <UiText level="support" tag="p" class="m-0 text-on-dark/72! tabular-nums">
+        删除计划组不会删除组内计划（当前未分组 {{ ungroupedCount }} 条）。
       </UiText>
 
       <UiAlert v-if="actionError" type="error" title="操作未完成" :description="actionError" />
@@ -239,13 +294,14 @@ async function handleRemove(id: string): Promise<boolean> {
             placeholder="输入新计划组名称（如：日常计划）"
             :input-props="{ 'aria-label': '新计划组名称' }"
             @update:model-value="actionError = ''"
+            @keydown.enter="handleCreateEnter"
           />
         </div>
         <UiButton
           attr-type="submit"
           type="primary"
-          :loading="busy"
-          :disabled="reachedMaxGroups || !newGroupName.trim()"
+          :loading="busyAction === 'create'"
+          :disabled="busy || reachedMaxGroups || !newGroupName.trim()"
         >
           新建计划组
         </UiButton>
@@ -269,18 +325,21 @@ async function handleRemove(id: string): Promise<boolean> {
         >
           <div v-if="editingId === group.id" class="flex min-w-0 flex-1 items-center gap-2">
             <UiInput
+              :ref="(el) => setRenameInputRef(group.id, el)"
               v-model="editingName"
               size="small"
               :maxlength="MAX_PLAN_GROUP_NAME_LENGTH"
               :disabled="busy"
               :input-props="{ 'aria-label': `重命名计划组 ${group.name}` }"
-              @keyup.enter="confirmRename(group.id)"
+              @update:model-value="actionError = ''"
+              @keydown.enter="handleRenameEnter(group.id, $event)"
               @keydown.esc.prevent.stop="cancelRename"
             />
             <UiButton
               attr-type="button"
               size="small"
               type="primary"
+              :loading="busyAction === 'rename'"
               :disabled="busy || !editingName.trim()"
               @click="confirmRename(group.id)"
             >
@@ -291,12 +350,43 @@ async function handleRemove(id: string): Promise<boolean> {
             </UiButton>
           </div>
 
+          <div
+            v-else-if="confirmingDeleteId === group.id"
+            class="flex w-full flex-wrap items-center justify-between gap-2"
+            role="group"
+            :aria-label="`确认删除计划组 ${group.name}`"
+          >
+            <UiText level="support" tag="span" class="min-w-0 flex-1 text-on-dark/90!">
+              删除「{{ group.name }}」？原组内计划将归入“未分组”。
+            </UiText>
+            <div class="flex flex-none items-center gap-2">
+              <UiButton
+                attr-type="button"
+                size="small"
+                secondary
+                :disabled="busy"
+                @click="cancelRemove"
+              >
+                取消
+              </UiButton>
+              <UiButton
+                attr-type="button"
+                size="small"
+                type="error"
+                :loading="busyAction === 'remove'"
+                @click="handleRemove(group.id)"
+              >
+                确认删除
+              </UiButton>
+            </div>
+          </div>
+
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
               <UiText level="body" tag="span" class="truncate font-semibold text-on-dark!">
                 {{ group.name }}
               </UiText>
-              <UiTag size="small" type="default">
+              <UiTag size="small" type="default" class="tabular-nums">
                 {{ planCountByGroupId.get(group.id) ?? 0 }} 条
               </UiTag>
             </div>
@@ -335,21 +425,16 @@ async function handleRemove(id: string): Promise<boolean> {
               >
                 重命名
               </UiButton>
-              <UiPopconfirm
-                type="warning"
-                :title="`删除计划组「${group.name}」？`"
-                description="原组内计划将保留并自动归入“未分组”。"
-                positive-text="确认删除"
-                negative-text="取消"
-                positive-button-type="error"
-                :on-positive-click="() => handleRemove(group.id)"
+              <UiButton
+                attr-type="button"
+                size="small"
+                type="error"
+                tertiary
+                :disabled="busy"
+                @click="requestRemove(group.id)"
               >
-                <template #trigger>
-                  <UiButton attr-type="button" size="small" type="error" tertiary :disabled="busy">
-                    删除
-                  </UiButton>
-                </template>
-              </UiPopconfirm>
+                删除
+              </UiButton>
             </div>
           </template>
         </li>

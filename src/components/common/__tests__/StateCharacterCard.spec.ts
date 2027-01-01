@@ -35,7 +35,7 @@ describe('StateCharacterCard', () => {
     expect(wrapper.find('.state-character--tone-accent').exists()).toBe(true)
     expect(wrapper.find('.state-character__glow').exists()).toBe(true)
     expect(wrapper.find('.state-character__image').attributes('src')).toBe(
-      '/state/NotFound-ren.png',
+      '/state/NotFound-ren.webp',
     )
     expect(wrapper.text()).toContain('貌似并没有与之相匹配的项目呢')
     expect(wrapper.find('.test-action').text()).toBe('清空筛选')

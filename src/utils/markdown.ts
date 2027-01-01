@@ -175,12 +175,8 @@ export function resolveDocAssetUrl(rawSrc: string, options: DocAssetResolveOptio
   const trimmed = rawSrc.trim()
   if (!trimmed || hasAsciiControlChars(trimmed)) return ''
 
-  //仅放行合法 http/https 外链、位图 Base64 Data URL 与本地预览 blob URL
-  if (
-    isSafeHttpUrl(trimmed) ||
-    isSafeRasterDataImageUrl(trimmed) ||
-    /^blob:/i.test(trimmed)
-  ) {
+  //仅放行合法 http/https 外链与位图 Base64 Data URL（静态文档不接受临时 blob: 地址）
+  if (isSafeHttpUrl(trimmed) || isSafeRasterDataImageUrl(trimmed)) {
     return trimmed
   }
 
@@ -252,7 +248,7 @@ export function parseMarkdownDoc(
   const { attributes, body } = parseFrontmatter(raw)
 
   const slug = (attributes.slug || deriveSlugFromPath(sourcePath)).trim()
-  if (!slug) return null
+  if (!slug || /[/\\?#\s]/.test(slug)) return null
 
   let title = (attributes.title ?? '').trim()
   let content = body
@@ -310,12 +306,12 @@ export function parseMarkdownDoc(
   }
 }
 
-//提取用于字数统计的纯文本（去除图片路径、链接地址与 Markdown 标记，兼容含一层圆括号的 URL）
+//提取用于字数统计的纯文本（去除图片路径、链接地址与 Markdown 标记，线性展开避免未闭合括号回溯）
 export function stripMarkdownForWordCount(markdown: string): string {
   return markdown
     .replace(/```[^\n]*\n([\s\S]*?)```/g, ' $1 ')
-    .replace(/!\[([^\]]*)\]\((?:[^()]*|\([^()]*\))*\)/g, ' $1 ')
-    .replace(/\[([^\]]+)\]\((?:[^()]*|\([^()]*\))*\)/g, ' $1 ')
+    .replace(/!\[([^\]]*)\]\([^()]*(?:\([^()]*\)[^()]*)*\)/g, ' $1 ')
+    .replace(/\[([^\]]+)\]\([^()]*(?:\([^()]*\)[^()]*)*\)/g, ' $1 ')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/^\s*\d+\.\s+/gm, '')
@@ -336,6 +332,16 @@ function createSharedMarkdownRenderer() {
     breaks: false,
   })
 
+  //放行与 url.ts 一致的位图 Data URL（含 avif/jpg），其余协议继续交给 markdown-it 默认安全校验
+  const defaultValidateLink = md.validateLink.bind(md)
+  md.validateLink = (url: string): boolean => {
+    const trimmed = url.trim()
+    if (/^data:/i.test(trimmed)) {
+      return isSafeRasterDataImageUrl(trimmed)
+    }
+    return defaultValidateLink(url)
+  }
+
   const defaultImageRender =
     md.renderer.rules.image ??
     ((tokens, idx, renderOptions, _env, self) => self.renderToken(tokens, idx, renderOptions))
@@ -351,6 +357,7 @@ function createSharedMarkdownRenderer() {
       }
       token.attrSet('src', resolvedSrc)
       token.attrSet('loading', 'lazy')
+      token.attrSet('referrerpolicy', 'no-referrer')
       token.attrJoin('class', 'doc-md__img')
     }
     return defaultImageRender(tokens, idx, renderOptions, env, self)
@@ -368,7 +375,9 @@ function createSharedMarkdownRenderer() {
         token.attrSet('target', '_blank')
         token.attrSet('rel', 'noopener noreferrer')
       } else if (href.startsWith('//') || href.startsWith('/\\') || href.startsWith('\\')) {
-        token.attrSet('href', '')
+        if (token.attrs) {
+          token.attrs = token.attrs.filter(([attrName]) => attrName !== 'href')
+        }
       }
     }
     return defaultLinkOpenRender(tokens, idx, renderOptions, env, self)
@@ -421,34 +430,50 @@ function extractHeadingText(
   return text.trim() || fallback.trim()
 }
 
-let domPurifyHookInstalled = false
+type PurifierInstance = ReturnType<typeof DOMPurify>
 
-//注册一次性 DOMPurify 属性加固钩子：拦截 SVG data URL、协议相对外链，强制外链 noopener，限定正文 id 仅保留标题锚点
-function ensureDocSanitizeHooks(): void {
-  if (domPurifyHookInstalled) return
-  domPurifyHookInstalled = true
+let docPurifier: PurifierInstance | null = null
 
-  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+//剥离 ASCII 空白后检查是否为协议相对或反斜杠开头的危险跳转地址
+function isUnsafeDocUrl(raw: string): boolean {
+  if (!raw || hasAsciiControlChars(raw)) return true
+  const stripped = raw.replace(/\s+/g, '')
+  return (
+    !stripped ||
+    stripped.startsWith('//') ||
+    stripped.startsWith('/\\') ||
+    stripped.startsWith('\\')
+  )
+}
+
+//创建独立 DOMPurify 实例并注册属性加固钩子，避免污染全应用其他 DOMPurify.sanitize 调用
+function getDocPurifier(): PurifierInstance {
+  if (docPurifier) return docPurifier
+  const instance =
+    typeof window !== 'undefined' && typeof DOMPurify === 'function'
+      ? DOMPurify(window)
+      : DOMPurify
+
+  instance.addHook('afterSanitizeAttributes', (node) => {
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')?.trim() ?? ''
-      if (href.startsWith('//') || href.startsWith('/\\') || href.startsWith('\\')) {
+      if (isUnsafeDocUrl(href)) {
         node.removeAttribute('href')
       }
-      if (node.getAttribute('target') === '_blank') {
+      const target = node.getAttribute('target')?.trim() ?? ''
+      if (target === '_blank') {
         node.setAttribute('rel', 'noopener noreferrer')
+      } else if (target) {
+        node.removeAttribute('target')
       }
     }
 
     if (node.tagName === 'IMG') {
       const src = node.getAttribute('src')?.trim() ?? ''
-      if (
-        !src ||
-        (/^data:/i.test(src) && !isSafeRasterDataImageUrl(src)) ||
-        src.startsWith('//') ||
-        src.startsWith('/\\') ||
-        src.startsWith('\\')
-      ) {
+      if (isUnsafeDocUrl(src) || (/^data:/i.test(src) && !isSafeRasterDataImageUrl(src))) {
         node.removeAttribute('src')
+      } else if (node.hasAttribute('src')) {
+        node.setAttribute('referrerpolicy', 'no-referrer')
       }
     }
 
@@ -457,14 +482,34 @@ function ensureDocSanitizeHooks(): void {
       node.removeAttribute('id')
     }
   })
+
+  docPurifier = instance
+  return instance
 }
 
-//统一净化文档 HTML（供本地渲染与二期后端直出 HTML 共用，保证安全口径唯一）
+//统一净化文档 HTML（供本地渲染与二期后端直出 HTML 共用，保证安全口径唯一且不污染全局单例）
 export function sanitizeDocHtml(html: string): string {
   if (!html) return ''
-  ensureDocSanitizeHooks()
-  return DOMPurify.sanitize(html, {
-    ADD_ATTR: ['target', 'rel', 'loading', 'id'],
+  return getDocPurifier().sanitize(html, {
+    USE_PROFILES: { html: true },
+    ADD_ATTR: ['target', 'rel', 'loading', 'id', 'referrerpolicy'],
+    FORBID_TAGS: [
+      'form',
+      'input',
+      'button',
+      'textarea',
+      'select',
+      'option',
+      'iframe',
+      'object',
+      'embed',
+      'area',
+      'map',
+      'video',
+      'audio',
+      'source',
+    ],
+    FORBID_ATTR: ['style', 'srcset'],
   })
 }
 

@@ -6,7 +6,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { PersonalPlan, PlanImage } from '@/types/TodoConstant'
+import type { AssignedProjectPlan, PersonalPlan, PlanImage } from '@/types/TodoConstant'
 import * as planUtils from '@/utils/plan'
 import TodoEditorDrawer from '../TodoEditorDrawer.vue'
 
@@ -393,6 +393,291 @@ describe('TodoEditorDrawer status select', () => {
     })
     dropZone.dispatchEvent(textDragEvent)
     expect(textDragEvent.defaultPrevented).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('displays project ownership metadata, source issue link, and direct-create label for project plans', async () => {
+    const baseProjectPlan: AssignedProjectPlan = {
+      id: 'proj-plan-1',
+      title: '完成权限接口联调',
+      note: '按 PRD 表 C 联调',
+      startAt: Date.UTC(2026, 11, 2, 9, 0),
+      endAt: Date.UTC(2026, 11, 2, 11, 0),
+      status: 'in_progress',
+      tags: [],
+      images: [],
+      source: 'project',
+      projectId: 'proj-1',
+      projectName: 'ConsiliumOus',
+      subProjectId: 'sub-be',
+      subProjectName: '后端 1',
+      issueId: 'ISS-42',
+      issueTitle: '补充接口越权拦截',
+      assigneeEmail: 'lead@photstatt.local',
+      assigneeName: '李雷',
+      progress: 40,
+      progressManualOverride: false,
+      tasks: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+
+    const wrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: baseProjectPlan,
+        currentUserEmail: 'lead@photstatt.local',
+      },
+    })
+    await nextTick()
+
+    const meta = wrapper.find('.project-plan-meta')
+    expect(meta.exists()).toBe(true)
+    expect(meta.text()).toContain('ConsiliumOus')
+    expect(meta.text()).toContain('后端 1')
+    expect(meta.text()).toContain('李雷 (lead@photstatt.local)')
+    expect(meta.text()).toContain('补充接口越权拦截 (#ISS-42)')
+
+    await meta.find('.project-issue-link').trigger('click')
+    expect(wrapper.emitted('open-issue')?.[0]).toEqual([
+      { issueId: 'ISS-42', projectId: 'proj-1', subProjectId: 'sub-be' },
+    ])
+
+    await wrapper.setProps({
+      plan: {
+        ...baseProjectPlan,
+        issueId: null,
+        issueTitle: null,
+      },
+    })
+    await nextTick()
+    expect(wrapper.find('.project-plan-meta').text()).toContain('直接创建（未关联 Issue）')
+    wrapper.unmount()
+  })
+
+  it('enforces task-level permissions between project plan assignee and ordinary member', async () => {
+    const projectPlan: AssignedProjectPlan = {
+      id: 'proj-plan-perm',
+      title: '前端甘特图排期',
+      note: '多成员协作',
+      startAt: Date.UTC(2026, 11, 2, 9, 0),
+      endAt: Date.UTC(2026, 11, 2, 12, 0),
+      status: 'in_progress',
+      tags: [],
+      images: [],
+      source: 'project',
+      projectId: 'proj-1',
+      projectName: 'ConsiliumOus',
+      subProjectId: 'sub-fe',
+      subProjectName: '前端 1',
+      assigneeEmail: 'lead@photstatt.local',
+      assigneeName: '负责人',
+      progress: 0,
+      progressManualOverride: false,
+      tasks: [
+        {
+          id: 't-own',
+          title: '调整刻度吸附',
+          status: 'todo',
+          order: 0,
+          dueAt: null,
+          assigneeEmail: 'member@photstatt.local',
+        },
+        {
+          id: 't-other',
+          title: '联调甘特图数据',
+          status: 'in_progress',
+          order: 1,
+          dueAt: null,
+          assigneeEmail: 'other@photstatt.local',
+        },
+      ],
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+
+    //1. 计划负责人：可改状态、可管理任务结构并选择任务负责人
+    const leadWrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: projectPlan,
+        currentUserEmail: 'lead@photstatt.local',
+        memberOptions: [
+          { email: 'member@photstatt.local', displayName: '成员甲' },
+          { email: 'other@photstatt.local', displayName: '成员乙' },
+        ],
+      },
+    })
+    await nextTick()
+
+    expect((leadWrapper.find('select.ui-select').element as HTMLSelectElement).disabled).toBe(false)
+    expect(leadWrapper.find('input[aria-label="新增计划任务标题"]').exists()).toBe(true)
+    const assigneeSelect = leadWrapper.find('select[aria-label="任务负责人：调整刻度吸附"]')
+    expect(assigneeSelect.exists()).toBe(true)
+    expect((assigneeSelect.element as HTMLSelectElement).value).toBe('member@photstatt.local')
+    await assigneeSelect.setValue('other@photstatt.local')
+    const leadSubmitBtn = leadWrapper
+      .findAll('.editor-footer button')
+      .find((btn) => btn.text().trim() === '更新状态与进度')
+    expect(leadSubmitBtn).toBeDefined()
+    leadWrapper.unmount()
+
+    //2. 普通成员（有自己负责的任务）：状态禁用、任务结构只读、仅本人任务可改状态
+    const memberWrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: projectPlan,
+        currentUserEmail: 'member@photstatt.local',
+        memberOptions: [
+          { email: 'member@photstatt.local', displayName: '成员甲' },
+          { email: 'other@photstatt.local', displayName: '成员乙' },
+        ],
+      },
+    })
+    await nextTick()
+
+    expect((memberWrapper.find('select.ui-select').element as HTMLSelectElement).disabled).toBe(true)
+    expect(memberWrapper.find('input[aria-label="新增计划任务标题"]').exists()).toBe(false)
+    const ownTaskStatus = memberWrapper.find('select[aria-label="任务状态：调整刻度吸附"]')
+    const otherTaskStatus = memberWrapper.find('select[aria-label="任务状态：联调甘特图数据"]')
+    expect((ownTaskStatus.element as HTMLSelectElement).disabled).toBe(false)
+    expect((otherTaskStatus.element as HTMLSelectElement).disabled).toBe(true)
+    expect(memberWrapper.text()).toContain('仅负责人可改')
+
+    await ownTaskStatus.setValue('completed')
+    const memberSubmitBtn = memberWrapper
+      .findAll('.editor-footer button')
+      .find((btn) => btn.text().trim() === '更新我的任务状态')
+    expect(memberSubmitBtn).toBeDefined()
+    expect((memberSubmitBtn!.element as HTMLButtonElement).disabled).toBe(false)
+    await memberSubmitBtn!.trigger('click')
+    expect(memberWrapper.emitted('update-project-plan')?.[0]?.[0]).toMatchObject({
+      id: 'proj-plan-perm',
+      status: 'in_progress',
+      progress: 50,
+      tasks: [
+        expect.objectContaining({ id: 't-own', status: 'completed' }),
+        expect.objectContaining({ id: 't-other', status: 'in_progress' }),
+      ],
+    })
+    memberWrapper.unmount()
+
+    //3. 普通成员（无本人负责的任务）：提交按钮禁用
+    const viewerWrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: projectPlan,
+        currentUserEmail: 'viewer@photstatt.local',
+      },
+    })
+    await nextTick()
+    const viewerSubmitBtn = viewerWrapper
+      .findAll('.editor-footer button')
+      .find((btn) => btn.text().trim() === '更新我的任务状态')
+    expect(viewerSubmitBtn).toBeDefined()
+    expect((viewerSubmitBtn!.element as HTMLButtonElement).disabled).toBe(true)
+    viewerWrapper.unmount()
+  })
+
+  it('displays project plan images in readonly mode and blocks empty task title on lead submit', async () => {
+    const projectPlan: AssignedProjectPlan = {
+      id: 'proj-plan-readonly-img',
+      title: '项目附图与校验回归',
+      note: '检查只读附图',
+      startAt: Date.UTC(2026, 11, 2, 9, 0),
+      endAt: Date.UTC(2026, 11, 2, 12, 0),
+      status: 'in_progress',
+      tags: [],
+      images: [{ id: 'proj-img-1', src: 'https://example.com/proj.png', name: 'proj.png' }],
+      source: 'project',
+      projectId: 'proj-1',
+      projectName: 'ConsiliumOus',
+      subProjectId: 'sub-fe',
+      subProjectName: '前端 1',
+      assigneeEmail: 'lead@photstatt.local',
+      assigneeName: '负责人',
+      progress: 0,
+      progressManualOverride: false,
+      tasks: [
+        {
+          id: 't-lead-1',
+          title: '原始任务标题',
+          status: 'todo',
+          order: 0,
+          dueAt: null,
+          assigneeEmail: 'lead@photstatt.local',
+        },
+      ],
+      createdAt: 1000,
+      updatedAt: 1000,
+    }
+
+    const wrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: projectPlan,
+        currentUserEmail: 'lead@photstatt.local',
+      },
+    })
+    await nextTick()
+
+    expect(wrapper.find('.image-editor__thumb').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="添加图片"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="移除图片：proj.png"]').exists()).toBe(false)
+
+    const taskTitleInput = wrapper.find('input[aria-label="任务标题 1"]')
+    await taskTitleInput.setValue('   ')
+    const submitBtn = wrapper
+      .findAll('.editor-footer button')
+      .find((btn) => btn.text().trim() === '更新状态与进度')
+    await submitBtn!.trigger('click')
+    await nextTick()
+
+    expect(wrapper.emitted('update-project-plan')).toBeUndefined()
+    expect(wrapper.text()).toContain('存在空的计划任务标题')
+    wrapper.unmount()
+  })
+
+  it('syncs 0-task status completion to progress 100, allows clearing manual override without tasks, and avoids duplicate DOM ids', async () => {
+    const wrapper = mount(TodoEditorDrawer, {
+      props: {
+        show: true,
+        plan: createSamplePlan('not_started', { progress: 0, progressManualOverride: false }),
+      },
+    })
+    await nextTick()
+
+    //检查抽屉内无重复 DOM id
+    const idCounts = new Map<string, number>()
+    for (const el of wrapper.element.querySelectorAll('[id]')) {
+      const id = el.getAttribute('id')
+      if (!id) continue
+      idCounts.set(id, (idCounts.get(id) ?? 0) + 1)
+    }
+    const duplicates = [...idCounts.entries()].filter(([, count]) => count > 1)
+    expect(duplicates).toEqual([])
+
+    //无任务时切到已完成应自动同步进度为 100%
+    const statusSelect = wrapper.find('select.ui-select')
+    await statusSelect.setValue('completed')
+    await nextTick()
+    const numInput = wrapper.find('.plan-progress-field input[type="number"]')
+    expect((numInput.element as HTMLInputElement).value).toBe('100')
+
+    //无任务时手动修改进度后仍应出现「恢复自动」按钮，点击后恢复到已完成对应的 100%
+    await numInput.setValue('50')
+    await numInput.trigger('input')
+    await nextTick()
+    expect(wrapper.text()).toContain('已手动覆盖')
+    const restoreBtn = wrapper
+      .findAll('.plan-progress-field button')
+      .find((btn) => btn.text().trim() === '恢复自动')
+    expect(restoreBtn).toBeDefined()
+    await restoreBtn!.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).not.toContain('已手动覆盖')
+    expect((numInput.element as HTMLInputElement).value).toBe('100')
 
     wrapper.unmount()
   })

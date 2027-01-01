@@ -196,7 +196,11 @@ watch(
                   !activeSlug && activeCategoryId === category.id,
               }"
               :aria-current="!activeSlug && activeCategoryId === category.id ? 'page' : undefined"
-              :aria-expanded="isExpanded(category.id)"
+              :aria-expanded="
+                (articlesByCategory[category.id]?.length ?? 0) > 0
+                  ? isExpanded(category.id)
+                  : undefined
+              "
               @click="handleSelectCategory(category.id)"
             >
               <svg
@@ -237,7 +241,7 @@ watch(
                 :key="article.slug"
               >
                 <RouterLink
-                  :to="`/docs/${article.slug}`"
+                  :to="{ name: 'docs-detail', params: { slug: article.slug } }"
                   class="docs-tree__article docs-tree__interactive ui-type-support relative z-[1] block break-words p-2 no-underline transition-[color,background-color] duration-120 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
                   :class="
                     activeSlug === article.slug

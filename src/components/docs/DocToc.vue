@@ -7,9 +7,13 @@ import { UiText } from 'photstatt-ui'
 
 import type { MarkdownHeading } from '@/utils/markdown'
 
-//声明大纲标题列表入参
+//声明大纲标题列表入参与标题选择事件
 const props = defineProps<{
   headings: readonly MarkdownHeading[]
+}>()
+
+const emit = defineEmits<{
+  'select-heading': [id: string]
 }>()
 
 //吸顶顶栏下方的阅读判定偏移量（像素）
@@ -19,9 +23,17 @@ const CLICK_LOCK_DURATION_MS = 450
 //记录当前激活的标题锚点 ID 与元素缓存
 const activeId = ref('')
 let rafId: number | null = null
+let clickLockTimer: number | null = null
 let isUnmounted = false
 let lockNearBottomUntil = 0
 let headingElements = new Map<string, HTMLElement>()
+
+function clearClickLockTimer(): void {
+  if (clickLockTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(clickLockTimer)
+    clickLockTimer = null
+  }
+}
 
 //以当前文章出现的最高标题级别为基准，预计算每项缩进深度
 const tocItems = computed(() => {
@@ -65,8 +77,11 @@ function updateActiveHeading(): void {
   if (now < lockNearBottomUntil) return
 
   const docEl = document.documentElement
+  const scrollableDistance = Math.max(0, docEl.scrollHeight - window.innerHeight)
   const nearBottom =
-    window.innerHeight + window.scrollY >= docEl.scrollHeight - 24 && window.scrollY > 0
+    scrollableDistance > 80 &&
+    window.innerHeight + window.scrollY >= docEl.scrollHeight - 4 &&
+    window.scrollY >= Math.min(120, Math.floor(scrollableDistance * 0.85))
   if (nearBottom) {
     activeId.value = props.headings[props.headings.length - 1]?.id ?? ''
     return
@@ -94,33 +109,48 @@ function scheduleScrollSync(): void {
   })
 }
 
-//点击索引项平滑滚动至对应标题锚点并同步地址栏 hash（保留 Vue Router history.state）
+//点击索引项滚动至对应标题锚点；减弱动效模式下立即同步高亮而不加 450ms 锁定
 function handleSelectHeading(heading: MarkdownHeading): void {
   activeId.value = heading.id
-  lockNearBottomUntil = Date.now() + CLICK_LOCK_DURATION_MS
-  if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
-    window.history.replaceState(window.history.state, '', `#${encodeURIComponent(heading.id)}`)
+  clearClickLockTimer()
+  const reduced = prefersReducedMotion()
+  if (reduced) {
+    lockNearBottomUntil = 0
+  } else {
+    lockNearBottomUntil = Date.now() + CLICK_LOCK_DURATION_MS
+    if (typeof window !== 'undefined') {
+      clickLockTimer = window.setTimeout(() => {
+        clickLockTimer = null
+        lockNearBottomUntil = 0
+        updateActiveHeading()
+      }, CLICK_LOCK_DURATION_MS + 10)
+    }
   }
+  emit('select-heading', heading.id)
   const target = resolveHeadingElement(heading.id)
   if (target && typeof target.scrollIntoView === 'function') {
     target.scrollIntoView({
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+      behavior: reduced ? 'auto' : 'smooth',
       block: 'start',
     })
   }
 }
 
 function refresh(): void {
+  clearClickLockTimer()
+  lockNearBottomUntil = 0
   headingElements = new Map()
   updateActiveHeading()
 }
 
 defineExpose({ refresh })
 
-//切换文章时重置缓存与激活项，并在 DOM 更新后同步位置（保留 onMounted 负责首轮挂载定位）
+//切换文章时重置缓存、点击锁与激活项，并在 DOM 更新后同步位置（保留 onMounted 负责首轮挂载定位）
 watch(
   () => props.headings,
   async (nextHeadings) => {
+    clearClickLockTimer()
+    lockNearBottomUntil = 0
     headingElements = new Map()
     activeId.value = nextHeadings[0]?.id ?? ''
     await nextTick()
@@ -138,6 +168,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  clearClickLockTimer()
   headingElements.clear()
   window.removeEventListener('scroll', scheduleScrollSync)
   window.removeEventListener('resize', scheduleScrollSync)

@@ -74,6 +74,7 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   let countdownTimer: number | undefined
   let ticketExpiryTimer: number | undefined
   let lockedUntilMs = 0
+  let isUnmounted = false
 
   const isRateLimited = computed(() => lockRemainingSeconds.value > 0)
   const selectedCount = computed(() => selectedTileIds.value.length)
@@ -101,16 +102,36 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
 
   function scheduleTicketExpiry(): void {
     clearTicketExpiryTimer()
-    if (typeof window === 'undefined') return
+    if (isUnmounted || typeof window === 'undefined' || !verificationTicket.value) return
+    const remainingMs =
+      typeof gateService.getTicketRemainingMs === 'function'
+        ? gateService.getTicketRemainingMs(
+            verificationTicket.value,
+            purpose,
+            activeEmail.value,
+          )
+        : TICKET_TTL_MS
+    if (remainingMs <= 0) {
+      verificationTicket.value = null
+      return
+    }
     ticketExpiryTimer = window.setTimeout(() => {
       ticketExpiryTimer = undefined
+      if (isUnmounted) return
       if (
         verificationTicket.value &&
         !gateService.hasValidTicket(verificationTicket.value, purpose, activeEmail.value)
       ) {
         verificationTicket.value = null
       }
-    }, TICKET_TTL_MS + 100)
+    }, remainingMs + 50)
+  }
+
+  function discardChallenge(target: CaptchaChallenge | null): void {
+    if (!target) return
+    void Promise.resolve()
+      .then(() => challengeService.consume(target.id))
+      .catch(() => {})
   }
 
   function stopCountdown(): void {
@@ -121,6 +142,10 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   function tickCountdownFromMemory(): void {
+    if (isUnmounted) {
+      stopCountdown()
+      return
+    }
     const remainingMs = Math.max(0, lockedUntilMs - Date.now())
     const nextSeconds = remainingMs > 0 ? Math.ceil(remainingMs / 1000) : 0
     lockRemainingSeconds.value = nextSeconds
@@ -135,7 +160,7 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   function startCountdownInterval(): void {
-    if (countdownTimer !== undefined || typeof window === 'undefined') return
+    if (isUnmounted || countdownTimer !== undefined || typeof window === 'undefined') return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     countdownTimer = window.setInterval(tickCountdownFromMemory, 500)
   }
@@ -157,22 +182,39 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   function handleVisibilityChange(): void {
-    if (typeof document === 'undefined') return
+    if (isUnmounted || typeof document === 'undefined') return
     if (document.visibilityState === 'hidden') {
       stopCountdown()
       return
     }
+    if (
+      verificationTicket.value &&
+      !gateService.hasValidTicket(verificationTicket.value, purpose, activeEmail.value)
+    ) {
+      clearTicketExpiryTimer()
+      verificationTicket.value = null
+    }
     if (sheetOpen.value && activeEmail.value) {
-      syncCountdown(activeEmail.value)
+      const prevRateLimited = isRateLimited.value
+      const nextSeconds = syncCountdown(activeEmail.value)
+      if (nextSeconds <= 0 && !loading.value && (prevRateLimited || !challenge.value)) {
+        void loadChallenge()
+      }
     }
   }
 
   function handleStorageSync(event: StorageEvent): void {
+    if (isUnmounted) return
+    if (event.storageArea && event.storageArea !== window.localStorage) return
     if (event.key !== null && event.key !== CAPTCHA_GATE_STORAGE_KEY) return
     if (!sheetOpen.value || !activeEmail.value) return
     const prevRateLimited = isRateLimited.value
     const nextSeconds = syncCountdown(activeEmail.value)
-    if (prevRateLimited && nextSeconds <= 0 && !loading.value) {
+    if (nextSeconds > 0) {
+      clearChallenge()
+      return
+    }
+    if (prevRateLimited && !loading.value) {
       void loadChallenge()
     }
   }
@@ -185,6 +227,8 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   async function loadChallenge(): Promise<void> {
+    if (isUnmounted) return
+    const previousChallenge = challenge.value
     const currentSeq = ++loadSeq
     loading.value = true
     loadError.value = ''
@@ -192,23 +236,33 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
 
     try {
       const next = await challengeService.createChallenge(purpose)
-      if (currentSeq !== loadSeq) return
+      if (isUnmounted || currentSeq !== loadSeq) {
+        discardChallenge(next)
+        return
+      }
+      if (previousChallenge && previousChallenge.id !== next.id) {
+        discardChallenge(previousChallenge)
+      }
       challenge.value = next
       selectedTileIds.value = []
     } catch (error: unknown) {
-      if (currentSeq !== loadSeq) return
+      if (isUnmounted || currentSeq !== loadSeq) return
+      if (previousChallenge) {
+        discardChallenge(previousChallenge)
+      }
       challenge.value = null
       selectedTileIds.value = []
       loadError.value =
         error instanceof CaptchaPoolError ? error.message : '验证题目加载失败，请稍后重试'
     } finally {
-      if (currentSeq === loadSeq) {
+      if (!isUnmounted && currentSeq === loadSeq) {
         loading.value = false
       }
     }
   }
 
   async function openFor(email: string): Promise<void> {
+    if (isUnmounted) return
     verifySeq += 1
     verifying.value = false
     activeEmail.value = normalizeEmail(email)
@@ -234,7 +288,9 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
 
   function clearChallenge(): void {
     loadSeq += 1
+    const prev = challenge.value
     challenge.value = null
+    discardChallenge(prev)
     selectedTileIds.value = []
     loading.value = false
     loadError.value = ''
@@ -256,6 +312,9 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   async function verify(): Promise<ChallengeVerificationResult> {
+    if (isUnmounted) {
+      return { ok: false, reason: 'cancelled' }
+    }
     if (verifying.value || loading.value) {
       return { ok: false, reason: 'unavailable' }
     }
@@ -294,6 +353,9 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
         },
       )
     } catch {
+      if (isUnmounted || currentVerifySeq !== verifySeq || !sheetOpen.value) {
+        return { ok: false, reason: 'cancelled' }
+      }
       return { ok: false, reason: 'unavailable' }
     } finally {
       if (currentVerifySeq === verifySeq) {
@@ -339,7 +401,7 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   async function resetRateLimit(): Promise<boolean> {
-    if (verifying.value || loading.value) return false
+    if (isUnmounted || verifying.value || loading.value) return false
     gateService.resetRateLimit(purpose, activeEmail.value)
     lockedUntilMs = 0
     stopCountdown()
@@ -358,7 +420,12 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   function hasValidTicket(email: string): boolean {
-    return gateService.hasValidTicket(verificationTicket.value, purpose, email)
+    const valid = gateService.hasValidTicket(verificationTicket.value, purpose, email)
+    if (!valid && verificationTicket.value && normalizeEmail(email) === activeEmail.value) {
+      clearTicketExpiryTimer()
+      verificationTicket.value = null
+    }
+    return valid
   }
 
   function consumeTicket(email: string): boolean {
@@ -386,10 +453,12 @@ export function useCaptchaChallenge(options: UseCaptchaChallengeOptions) {
   }
 
   onBeforeUnmount(() => {
+    isUnmounted = true
     verifySeq += 1
     loadSeq += 1
     stopCountdown()
     clearTicketExpiryTimer()
+    clearChallenge()
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', handleVisibilityChange)
     }

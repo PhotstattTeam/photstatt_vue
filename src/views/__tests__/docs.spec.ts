@@ -149,7 +149,7 @@ describe('docs.vue', () => {
       '该文档仅限管理员查看，如果你认为自己需要访问，请联系管理员。',
     )
     expect(userWrapper.find('.docs-access-denied .state-character__image').attributes('src')).toBe(
-      '/state/illegalAction-ren.png',
+      '/state/illegalAction-ren.webp',
     )
     expect(userWrapper.find('.docs-toc').exists()).toBe(false)
     userWrapper.unmount()
@@ -287,7 +287,7 @@ describe('docs.vue', () => {
     expect(wrapper.text()).toContain('未找到该文档')
     expect(wrapper.find('.docs-not-found .state-character--cutout').exists()).toBe(true)
     expect(wrapper.find('.docs-not-found .state-character__image').attributes('src')).toBe(
-      '/state/NotFound-ren.png',
+      '/state/NotFound-ren.webp',
     )
 
     const returnButton = wrapper
@@ -395,6 +395,21 @@ describe('docs.vue', () => {
     await flushPromises()
     expect(wrapper.find('.doc-reader').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('权限服务暂不可用')
+    wrapper.unmount()
+  })
+
+  it('updates Vue Router route.hash when clicking a heading link in DocToc', async () => {
+    const { wrapper, router } = await mountDocsPage('/docs/plan-search-guide')
+    await flushPromises()
+
+    const tocLinks = wrapper.findAll('.docs-toc__link')
+    expect(tocLinks.length).toBeGreaterThanOrEqual(2)
+    const targetHref = tocLinks[1]!.attributes('href')!
+    await tocLinks[1]!.trigger('click')
+    await flushPromises()
+
+    expect(router.currentRoute.value.hash).not.toContain('%25')
+    expect(decodeURIComponent(router.currentRoute.value.hash)).toBe(targetHref)
     wrapper.unmount()
   })
 })

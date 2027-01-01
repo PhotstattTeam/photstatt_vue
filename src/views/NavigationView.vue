@@ -3,7 +3,7 @@
 //二期可直接注入后端导航数据源。
 
 import { computed, ref, watch } from 'vue'
-import { UiButton, UiCard, UiEmpty, UiInput, UiStatistic, UiText } from 'photstatt-ui'
+import { UiButton, UiCard, UiEmpty, UiInput, UiText } from 'photstatt-ui'
 
 import AppPage from '@/components/common/AppPage.vue'
 import StateCharacterCard from '@/components/common/StateCharacterCard.vue'
@@ -38,10 +38,23 @@ const authStore = useAuthStore()
 const searchKeyword = ref('')
 const selectedCategoryId = ref<string | null>(null)
 
-//计算当前角色可见的全部导航链接与统计
-const accessibleLinks = computed(() =>
-  props.links.filter((item) => canAccessNavigationLink(item, authStore.systemRole)),
-)
+//计算合法分类集合及当前角色可见且归属有效分类的导航链接，保持顶部统计与渲染分组完全一致
+const validCategoryIds = computed(() => new Set(props.categories.map((category) => category.id)))
+const accessibleLinks = computed(() => {
+  const result: NavigationLinkItem[] = []
+  for (const item of props.links) {
+    if (!validCategoryIds.value.has(item.categoryId)) {
+      if (import.meta.env.DEV) {
+        console.warn(`[NavigationView] 忽略未知分类链接：${item.id}（categoryId=${item.categoryId}）`)
+      }
+      continue
+    }
+    if (canAccessNavigationLink(item, authStore.systemRole)) {
+      result.push(item)
+    }
+  }
+  return result
+})
 const stats = computed(() => getNavigationStats(accessibleLinks.value))
 
 //计算包含可见链接的有序分类及各项数量
@@ -132,31 +145,8 @@ function clearFilters(): void {
   <AppPage
     eyebrow="PHOTSTATT / SITE NAVIGATION"
     title="导航页面"
-    description="汇总站内功能模块与常用外部资源入口，后续维护可直接在配置文件中增删或修改链接。"
     back-to="/"
   >
-    <section
-      class="grid gap-3 max-[640px]:grid-cols-1"
-      :class="stats.placeholderCount > 0 ? 'grid-cols-4 max-[900px]:grid-cols-2' : 'grid-cols-3'"
-      aria-label="导航入口统计"
-    >
-      <div class="rounded-ui border border-line bg-panel p-4">
-        <UiStatistic label="全部入口" :value="stats.totalCount" size="small" />
-      </div>
-      <div class="rounded-ui border border-line bg-panel p-4">
-        <UiStatistic label="站内页面" :value="stats.internalCount" size="small" />
-      </div>
-      <div class="rounded-ui border border-line bg-panel p-4">
-        <UiStatistic label="外部链接" :value="stats.externalCount" size="small" />
-      </div>
-      <div
-        v-if="stats.placeholderCount > 0"
-        class="rounded-ui border border-line bg-panel p-4"
-      >
-        <UiStatistic label="筹备中" :value="stats.placeholderCount" size="small" />
-      </div>
-    </section>
-
       <UiCard
         v-if="accessibleLinks.length > 0"
         size="small"
@@ -217,7 +207,7 @@ function clearFilters(): void {
       </UiCard>
 
       <UiCard v-if="accessibleLinks.length === 0" title="站点导航清单">
-        <UiEmpty description="当前暂无可访问的导航入口，可在导航配置文件中添加链接。" />
+        <UiEmpty description="当前暂无可访问的导航入口。" />
       </UiCard>
 
       <UiCard v-else-if="isSearchEmpty" title="检索结果" :popout="true">
@@ -243,10 +233,6 @@ function clearFilters(): void {
               共 {{ group.links.length }} 项
             </UiText>
           </template>
-
-          <UiText level="support" tag="p" class="mt-0 mb-4 text-muted!">
-            {{ group.category.description }}
-          </UiText>
 
           <div
             class="grid grid-cols-[repeat(auto-fill,minmax(17rem,1fr))] gap-4 max-[640px]:grid-cols-1"

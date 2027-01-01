@@ -29,7 +29,7 @@ const coverEyebrow = computed(() =>
 
 <template>
   <RouterLink
-    :to="`/docs/${article.slug}`"
+    :to="{ name: 'docs-detail', params: { slug: article.slug } }"
     class="doc-card group flex min-w-0 flex-col overflow-hidden rounded-ui border border-line bg-paper text-inherit no-underline transition-[border-color,transform,box-shadow] duration-180 hover:-translate-y-0.5 hover:border-accent hover:shadow-[0_10px_24px_rgb(0_0_0/0.08)] focus-visible:-translate-y-0.5 focus-visible:border-accent focus-visible:shadow-[0_10px_24px_rgb(0_0_0/0.08)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:hover:shadow-[0_12px_28px_rgb(0_0_0/0.36)] dark:focus-visible:shadow-[0_12px_28px_rgb(0_0_0/0.36)] motion-reduce:transform-none motion-reduce:transition-none"
   >
     <div class="doc-card__cover flex-none">
@@ -43,11 +43,11 @@ const coverEyebrow = computed(() =>
 
     <div class="flex flex-auto flex-col gap-3 p-4">
       <div class="flex flex-wrap items-center gap-2">
-        <h3
+        <h2
           class="ui-type-item m-0 break-words text-ink transition-colors duration-120 group-hover:text-accent group-focus-visible:text-accent"
         >
           {{ article.title }}
-        </h3>
+        </h2>
         <UiTag v-if="isAdminOnly" size="small" type="warning" class="flex-none">
           仅管理员
         </UiTag>

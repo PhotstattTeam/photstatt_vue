@@ -2,11 +2,21 @@
 //通用超链接导航条组件
 //二期补充导航、友链与 API 时，填写 to 或 href 即可。
 
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 
 defineOptions({
   name: 'SiteLinks',
 })
+
+const props = withDefaults(
+  defineProps<{
+    hideProtected?: boolean
+  }>(),
+  {
+    hideProtected: false,
+  },
+)
 
 //定义底部站点链接配置项结构
 export interface SiteLinkItem {
@@ -45,6 +55,11 @@ const LINK_ITEMS: readonly SiteLinkItem[] = [
     external: true,
   },
 ]
+
+//未登录认证页隐藏受保护的站内链接，防止点击直接重定向丢弃用户未提交的表单
+const visibleItems = computed(() =>
+  props.hideProtected ? LINK_ITEMS.filter((item) => !item.to) : LINK_ITEMS,
+)
 </script>
 
 <template>
@@ -52,7 +67,7 @@ const LINK_ITEMS: readonly SiteLinkItem[] = [
     class="site-links flex flex-wrap items-center justify-center gap-x-6 gap-y-2"
     aria-label="站点链接"
   >
-    <template v-for="item in LINK_ITEMS" :key="item.key">
+    <template v-for="item in visibleItems" :key="item.key">
       <RouterLink
         v-if="item.to"
         class="ui-type-support whitespace-nowrap text-ink! no-underline transition-colors duration-120 hover:text-accent! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -72,7 +87,6 @@ const LINK_ITEMS: readonly SiteLinkItem[] = [
       <span
         v-else
         class="ui-type-support cursor-default whitespace-nowrap text-muted-strong!"
-        aria-disabled="true"
       >
         {{ item.label }}
       </span>

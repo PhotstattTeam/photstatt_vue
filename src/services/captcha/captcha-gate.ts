@@ -95,8 +95,8 @@ function parseLockState(
   now: number,
   windowMs: number,
   maxLockMs: number,
-): ChallengeLockState | null {
-  if (!isPlainRecord(value)) return null
+): { state: ChallengeLockState | null; clamped: boolean } {
+  if (!isPlainRecord(value)) return { state: null, clamped: false }
   const consecutiveFailures = value.consecutiveFailures
   const lockedUntil = value.lockedUntil
   const updatedAt = value.updatedAt
@@ -110,21 +110,28 @@ function parseLockState(
     typeof updatedAt !== 'number' ||
     !Number.isFinite(updatedAt)
   ) {
-    return null
+    return { state: null, clamped: true }
   }
 
-  //钳制未来锁定上界，防止时钟回拨或篡改 localStorage 导致永久锁定
-  const activeLock = lockedUntil > now ? Math.min(lockedUntil, now + maxLockMs) : 0
+  //钳制未来锁定上界与异常 updatedAt，并标记 clamped 以便回写存储终止无限循环锁定
+  const maxAllowedLockUntil = now + maxLockMs
+  const wasLockClamped = lockedUntil > maxAllowedLockUntil
+  const wasUpdatedClamped = updatedAt > now + MAX_FUTURE_CLOCK_SKEW_MS
+  const activeLock = lockedUntil > now ? Math.min(lockedUntil, maxAllowedLockUntil) : 0
   const activeFailures =
-    updatedAt <= now + MAX_FUTURE_CLOCK_SKEW_MS && now - updatedAt <= windowMs
-      ? Math.floor(consecutiveFailures)
-      : 0
-  if (activeLock === 0 && activeFailures === 0) return null
+    !wasUpdatedClamped && now - updatedAt <= windowMs ? Math.floor(consecutiveFailures) : 0
+  const clamped = wasLockClamped || wasUpdatedClamped
+  if (activeLock === 0 && activeFailures === 0) {
+    return { state: null, clamped }
+  }
 
   return {
-    consecutiveFailures: activeFailures,
-    lockedUntil: activeLock,
-    updatedAt,
+    state: {
+      consecutiveFailures: activeFailures,
+      lockedUntil: activeLock,
+      updatedAt: wasUpdatedClamped ? now : updatedAt,
+    },
+    clamped,
   }
 }
 
@@ -158,13 +165,14 @@ export class CaptchaGateService {
     return resolveDefaultStorage()
   }
 
-  private pruneState(raw: unknown): PersistedGateState {
+  private pruneStateWithMeta(raw: unknown): { state: PersistedGateState; dirty: boolean } {
     if (!isPlainRecord(raw) || raw.version !== 1) {
-      return createEmptyPersistedState()
+      return { state: createEmptyPersistedState(), dirty: false }
     }
 
     const currentNow = this.now()
     const next = createEmptyPersistedState()
+    let dirty = false
 
     if (isPlainRecord(raw.emailFailures)) {
       for (const [email, entry] of Object.entries(raw.emailFailures)) {
@@ -185,17 +193,26 @@ export class CaptchaGateService {
           this.failureWindowMs,
           this.rateLimitLockMs,
         )
-        if (parsed) next.locks[key] = parsed
+        if (parsed.clamped) dirty = true
+        if (parsed.state) next.locks[key] = parsed.state
       }
     }
 
-    return next
+    return { state: next, dirty }
+  }
+
+  private pruneState(raw: unknown): PersistedGateState {
+    return this.pruneStateWithMeta(raw).state
   }
 
   private readState(): PersistedGateState {
     const storage = this.getStorage()
     if (!storage || this.storageWriteFailed) {
-      return this.pruneState(this.memoryState)
+      const { state, dirty } = this.pruneStateWithMeta(this.memoryState)
+      if (dirty) {
+        this.memoryState = state
+      }
+      return state
     }
 
     let raw: string | null
@@ -208,7 +225,12 @@ export class CaptchaGateService {
     if (!raw) return createEmptyPersistedState()
 
     try {
-      return this.pruneState(JSON.parse(raw))
+      const { state, dirty } = this.pruneStateWithMeta(JSON.parse(raw))
+      //发现被钳制的远期锁或异常 updatedAt 时立即持久化写回，避免每次读取重新算出新的 30 秒锁
+      if (dirty) {
+        this.writeState(state)
+      }
+      return state
     } catch {
       try {
         storage.removeItem(CAPTCHA_GATE_STORAGE_KEY)
@@ -396,6 +418,26 @@ export class CaptchaGateService {
       ok: true,
       ticket,
     }
+  }
+
+  //返回指定 ticket 当前剩余有效毫秒数（无效或已过期返回 0 并顺带清理）
+  getTicketRemainingMs(
+    ticket: string | null | undefined,
+    purpose: ChallengePurpose,
+    email: string,
+  ): number {
+    if (!ticket) return 0
+    const record = this.tickets.get(ticket)
+    if (!record || record.used) return 0
+    const remaining = record.expiresAt - this.now()
+    if (remaining <= 0) {
+      this.tickets.delete(ticket)
+      return 0
+    }
+    if (record.purpose !== purpose || record.email !== normalizeEmail(email)) {
+      return 0
+    }
+    return remaining
   }
 
   //检查 ticket 当前是否有效（不消费，仅用于 UI 状态判断）

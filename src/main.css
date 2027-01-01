@@ -100,3 +100,8 @@ body::-webkit-scrollbar-track {
   background: var(--ui-surface-canvas);
 }
 /*短页无内容可滚时滑块自动不绘制，轨道与画布同色从而视觉隐形且切页零横移*/
+
+/*统一统计数字使用等宽数字排版，保证多行数值纵向对齐*/
+.ui-statistic__value {
+  font-variant-numeric: tabular-nums;
+}

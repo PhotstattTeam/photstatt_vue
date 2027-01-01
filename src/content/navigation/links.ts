@@ -34,8 +34,6 @@ export const NAVIGATION_LINKS: readonly NavigationLinkItem[] = [
     description: '创建、筛选与推进个人待办日程，查看逾期与临近截止提醒。',
     categoryId: 'workspace',
     to: '/',
-    badge: '核心',
-    badgeType: 'info',
     keywords: ['todo', '计划', '待办', '日程', '首页'],
     pinned: true,
   },
@@ -45,8 +43,6 @@ export const NAVIGATION_LINKS: readonly NavigationLinkItem[] = [
     description: '汇总计划完成率、四态分布、未来 7 天排期与近期日程时间轴。',
     categoryId: 'workspace',
     to: '/insights',
-    badge: '实时',
-    badgeType: 'success',
     keywords: ['insights', '统计', '进度', '时间轴', '报表'],
   },
   {
@@ -55,8 +51,6 @@ export const NAVIGATION_LINKS: readonly NavigationLinkItem[] = [
     description: '查阅 Photstatt 常用功能的操作步骤、检索技巧与使用说明。',
     categoryId: 'workspace',
     to: '/docs',
-    badge: '指南',
-    badgeType: 'default',
     keywords: ['docs', '文档', '教程', '使用指南', 'markdown'],
   },
   {
@@ -66,8 +60,6 @@ export const NAVIGATION_LINKS: readonly NavigationLinkItem[] = [
     categoryId: 'project',
     href: 'https://github.com/PhotstattTeam/photstatt_vue',
     external: true,
-    badge: '开源',
-    badgeType: 'default',
     keywords: ['github', '源码', '仓库', 'git'],
   },
   {
@@ -87,8 +79,6 @@ export const NAVIGATION_LINKS: readonly NavigationLinkItem[] = [
     description: '查看团队关联项目、核心技术生态文档与推荐合作友站。',
     categoryId: 'extensions',
     to: '/friends',
-    badge: '站内',
-    badgeType: 'info',
     keywords: ['友链', '友情链接', '伙伴', 'friends'],
   },
   {

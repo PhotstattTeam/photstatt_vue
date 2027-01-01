@@ -3,9 +3,15 @@
 
 import type { UiCardVariant } from 'photstatt-ui'
 
-import type { PersonalPlan } from '@/types/TodoConstant'
+import type { PersonalPlan, PlanSource } from '@/types/TodoConstant'
 import { isPendingPlan } from './plan'
+import { isVisibleWorkspacePlan } from './plan-filter'
 import { isPlanOverdue } from './plan-insights'
+
+type PlanUrgencyInput = Pick<PersonalPlan, 'endAt' | 'status'> & {
+  source?: PlanSource
+  projectArchived?: boolean
+}
 
 //定义临近截止预警时间窗口（24 小时）
 export const DEADLINE_SOON_WINDOW_MS = 24 * 60 * 60_000
@@ -19,21 +25,21 @@ export interface PlanUrgencyCounts {
   deadlineSoonCount: number
 }
 
-//计算单条计划在指定时刻的紧急度
+//计算单条计划在指定时刻的紧急度（已归档项目计划不计入预警）
 export function getPlanUrgency(
-  plan: Pick<PersonalPlan, 'endAt' | 'status'>,
+  plan: PlanUrgencyInput,
   now: number = Date.now(),
 ): PlanUrgency {
-  if (!isPendingPlan(plan)) return 'normal'
+  if (!isVisibleWorkspacePlan(plan) || !isPendingPlan(plan)) return 'normal'
   if (isPlanOverdue(plan, now)) return 'overdue'
   if (plan.endAt - now <= DEADLINE_SOON_WINDOW_MS) return 'deadline_soon'
   return 'normal'
 }
-//已完成或已取消计划始终返回 normal，不再触发橙红视觉催促
+//已完成、已取消或已归档项目计划始终返回 normal，不再触发橙红视觉催促
 
 //聚合一组计划中的最高紧急度
 export function getHighestPlanUrgency(
-  plans: readonly Pick<PersonalPlan, 'endAt' | 'status'>[],
+  plans: readonly PlanUrgencyInput[],
   now: number = Date.now(),
 ): PlanUrgency {
   let hasDeadlineSoon = false
@@ -48,7 +54,7 @@ export function getHighestPlanUrgency(
 
 //统计逾期与临近截止计划数
 export function countUrgentPlans(
-  plans: readonly Pick<PersonalPlan, 'endAt' | 'status'>[],
+  plans: readonly PlanUrgencyInput[],
   now: number = Date.now(),
 ): PlanUrgencyCounts {
   let overdueCount = 0

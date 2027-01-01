@@ -14,13 +14,37 @@ import {
 } from '@/types/TodoConstant'
 import { normalizeEmail } from './account-rules'
 import { isPlanStatus, isRecord, sortPlanGroups, tagKey } from './plan'
-import { buildScopedStorageKey, resolveDefaultStorage } from './storage'
+import { buildScopedStorageKey, resolveDefaultStorage, resolveSessionStorage } from './storage'
 import { tokenizeKeyword } from './text'
-import { getLocalDateRange, overlapsTimeRange } from './time'
+import { getLocalDateRange, isValidTimestamp, overlapsTimeRange } from './time'
 
-//定义分组偏好本地存储键、版本号与分桶数据结构
+//定义分组偏好与筛选状态本地存储键、版本号与分桶数据结构
 export const GROUP_PREFS_STORAGE_KEY_PREFIX = 'photstatt.phase1.group-prefs.v1.'
 export const GROUP_PREFS_STORAGE_VERSION = 1
+export const WORKSPACE_FILTER_STORAGE_KEY_PREFIX = 'photstatt.phase1.workspace-filter.v1.'
+export const WORKSPACE_FILTER_STORAGE_VERSION = 1
+
+export interface WorkspaceFilterState {
+  keyword: string
+  date: number | null
+  tag: string | null
+  groupId: string | null
+  source: 'all' | PlanSource
+  status: 'all' | PlanStatus
+}
+
+export const DEFAULT_WORKSPACE_FILTER_STATE: Readonly<WorkspaceFilterState> = Object.freeze({
+  keyword: '',
+  date: null,
+  tag: null,
+  groupId: null,
+  source: 'all',
+  status: 'all',
+})
+
+interface StoredWorkspaceFilterPayload extends WorkspaceFilterState {
+  version: number
+}
 
 export type WorkspaceGroupKind = 'personal' | 'ungrouped' | 'project'
 
@@ -136,11 +160,19 @@ export function formatVirtualProjectGroupLabel(plan: AssignedProjectPlan): strin
   return subName ? `${projectName} / ${subName}` : projectName
 }
 
+//判定单条计划在个人工作区中是否可见（排除已归档项目下的项目计划，PRD 6.5 US-ME-03）
+export function isVisibleWorkspacePlan(plan: {
+  source?: PlanSource
+  projectArchived?: boolean
+}): boolean {
+  return !(plan.source === 'project' && plan.projectArchived === true)
+}
+
 //过滤掉已归档项目下的项目计划（PRD 6.5 US-ME-03）
 export function filterVisibleWorkspacePlans<T extends PersonalWorkspacePlan>(
   plans: readonly T[],
 ): T[] {
-  return plans.filter((plan) => !(plan.source === 'project' && plan.projectArchived === true))
+  return plans.filter((plan) => isVisibleWorkspacePlan(plan))
 }
 
 //解析单条计划归属的展示分组标识
@@ -284,7 +316,7 @@ function normalizeStatusFilter(status?: 'all' | PlanStatus | null): PlanStatus |
 //判断是否存在已生效的筛选条件
 export function hasActivePlanFilter(criteria: PlanFilterCriteria): boolean {
   const hasKeyword = tokenizeKeyword(criteria.keyword).length > 0
-  const hasDate = typeof criteria.date === 'number' && Number.isFinite(criteria.date)
+  const hasDate = isValidTimestamp(criteria.date)
   const hasTag = normalizeTagFilter(criteria.tag).length > 0
   const hasGroup = normalizeGroupFilter(criteria.groupId).length > 0
   const hasSource = normalizeSourceFilter(criteria.source) !== null
@@ -359,7 +391,7 @@ export function isPlanActiveOnDate(
   plan: Pick<PersonalWorkspacePlan, 'startAt' | 'endAt'>,
   dateTimestamp: number,
 ): boolean {
-  if (!Number.isFinite(dateTimestamp)) return true
+  if (!isValidTimestamp(dateTimestamp)) return true
   return overlapsDateRange(plan, getLocalDateRange(dateTimestamp))
 }
 //采用半开区间 [dayStart, nextDayStart) 重叠判定，跨天计划可命中，零点刚结束的不误算
@@ -372,10 +404,7 @@ export function filterPlans<T extends PersonalWorkspacePlan>(
 ): T[] {
   const visiblePlans = filterVisibleWorkspacePlans(plans)
   const tokens = tokenizeKeyword(criteria.keyword)
-  const dateRange =
-    typeof criteria.date === 'number' && Number.isFinite(criteria.date)
-      ? getLocalDateRange(criteria.date)
-      : null
+  const dateRange = isValidTimestamp(criteria.date) ? getLocalDateRange(criteria.date) : null
   const normalizedTag = normalizeTagFilter(criteria.tag)
   const normalizedGroup = normalizeGroupFilter(criteria.groupId)
   const normalizedSource = normalizeSourceFilter(criteria.source)
@@ -400,8 +429,8 @@ export function filterPlans<T extends PersonalWorkspacePlan>(
           .filter(
             (plan): plan is Extract<T, { source: 'personal' }> => plan.source === 'personal',
           )
-          .map((plan) => plan.groupId)
-          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+          .map((plan) => (typeof plan.groupId === 'string' ? plan.groupId.trim() : ''))
+          .filter((id) => id.length > 0),
       ))
     : null
 
@@ -422,3 +451,98 @@ export function filterPlans<T extends PersonalWorkspacePlan>(
   })
 }
 //始终返回新数组且保持原列表排序，不修改调用方传入数据
+
+//规范化会话筛选状态对象，拦截损坏字段与非法枚举值
+function sanitizeWorkspaceFilterState(value: unknown): WorkspaceFilterState {
+  if (!isRecord(value)) {
+    return { ...DEFAULT_WORKSPACE_FILTER_STATE }
+  }
+  const keyword = typeof value.keyword === 'string' ? value.keyword : ''
+  const date = isValidTimestamp(value.date) ? value.date : null
+  const normalizedTag = typeof value.tag === 'string' ? tagKey(value.tag) : ''
+  const tag = normalizedTag || null
+  const normalizedGroupId = typeof value.groupId === 'string' ? value.groupId.trim() : ''
+  const groupId = normalizedGroupId || null
+  const source: 'all' | PlanSource =
+    value.source === 'personal' || value.source === 'project' ? value.source : 'all'
+  const status: 'all' | PlanStatus = isPlanStatus(value.status) ? value.status : 'all'
+
+  return {
+    keyword,
+    date,
+    tag,
+    groupId,
+    source,
+    status,
+  }
+}
+
+//拼装当前账号的会话筛选状态存储键
+export function buildWorkspaceFilterStorageKey(email: string): string {
+  return buildScopedStorageKey(WORKSPACE_FILTER_STORAGE_KEY_PREFIX, email)
+}
+
+//从 sessionStorage 读取当前账号的筛选状态，损坏或版本不匹配时回退默认值
+export function readWorkspaceFilterState(
+  email: string,
+  storageOverride?: Storage,
+): WorkspaceFilterState {
+  const normalizedEmail = normalizeEmail(email)
+  const storage = storageOverride ?? resolveSessionStorage()
+  if (!normalizedEmail || !storage) {
+    return { ...DEFAULT_WORKSPACE_FILTER_STATE }
+  }
+
+  try {
+    const raw = storage.getItem(buildWorkspaceFilterStorageKey(normalizedEmail))
+    if (!raw) return { ...DEFAULT_WORKSPACE_FILTER_STATE }
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed) || parsed.version !== WORKSPACE_FILTER_STORAGE_VERSION) {
+      return { ...DEFAULT_WORKSPACE_FILTER_STATE }
+    }
+    return sanitizeWorkspaceFilterState(parsed)
+  } catch {
+    return { ...DEFAULT_WORKSPACE_FILTER_STATE }
+  }
+}
+//会话筛选仅在本标签页生命周期内保留，损坏数据时静默回退默认空筛选
+
+//写入当前账号的会话筛选状态；全默认时主动移除存储键保持整洁
+export function writeWorkspaceFilterState(
+  email: string,
+  state: WorkspaceFilterState,
+  storageOverride?: Storage,
+): void {
+  const normalizedEmail = normalizeEmail(email)
+  const storage = storageOverride ?? resolveSessionStorage()
+  if (!normalizedEmail || !storage) return
+
+  const sanitized = sanitizeWorkspaceFilterState(state)
+  const key = buildWorkspaceFilterStorageKey(normalizedEmail)
+  try {
+    if (!hasActivePlanFilter(sanitized)) {
+      storage.removeItem(key)
+      return
+    }
+    const payload: StoredWorkspaceFilterPayload = {
+      version: WORKSPACE_FILTER_STORAGE_VERSION,
+      ...sanitized,
+    }
+    storage.setItem(key, JSON.stringify(payload))
+  } catch {
+    //会话筛选写入失败不影响正常检索交互
+  }
+}
+
+//清除指定账号在 sessionStorage 中保存的筛选状态
+export function clearWorkspaceFilterState(email: string, storageOverride?: Storage): void {
+  const normalizedEmail = normalizeEmail(email)
+  const storage = storageOverride ?? resolveSessionStorage()
+  if (!normalizedEmail || !storage) return
+
+  try {
+    storage.removeItem(buildWorkspaceFilterStorageKey(normalizedEmail))
+  } catch {
+    //忽略受限环境移除失败
+  }
+}

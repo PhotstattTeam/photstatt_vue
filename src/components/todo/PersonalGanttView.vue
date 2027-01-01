@@ -28,6 +28,8 @@ import ScheduleToolbar from './ScheduleToolbar.vue'
 interface DragSession {
   plan: PersonalWorkspacePlan
   kind: GanttDragKind
+  pointerId: number | null
+  captureEl: HTMLElement | null
   startClientX: number
   trackWidthPx: number
   previewStartAt: number
@@ -37,11 +39,16 @@ interface DragSession {
 
 interface ProjectDragWatch {
   plan: PersonalWorkspacePlan
+  pointerId: number | null
+  captureEl: HTMLElement | null
   startClientX: number
 }
 
 interface GanttBarViewModel {
   geometry: GanttBarGeometry
+  barWidthPx: number
+  isCompact: boolean
+  showResizeHandles: boolean
   classes: string
   tooltip: string
 }
@@ -74,6 +81,32 @@ let suppressClickTimer: number | null = null
 
 //派生时间轴窗口、背景刻度网格样式、活跃时段重叠冲突表与预计算条形视图模型
 const timeline = computed(() => buildGanttTimelineWindow(anchor.value, mode.value))
+//按实际非空刻度标签动态分组累加 span，避免夏令时 23/25 小时切换日后固定步长出现空白表头
+const headerTicks = computed(() => {
+  const ticks = timeline.value.ticks
+  if (mode.value === 'month') {
+    return ticks.map((tick) => ({
+      timestamp: tick.timestamp,
+      label: tick.label,
+      major: tick.major,
+      span: 1,
+    }))
+  }
+  const groups: Array<{ timestamp: number; label: string; major: boolean; span: number }> = []
+  for (const tick of ticks) {
+    if (tick.label || groups.length === 0) {
+      groups.push({
+        timestamp: tick.timestamp,
+        label: mode.value === 'week' && tick.major ? tick.label.replace(/\s+00:00$/, '') : tick.label,
+        major: tick.major,
+        span: 1,
+      })
+    } else {
+      groups[groups.length - 1]!.span += 1
+    }
+  }
+  return groups
+})
 const trackGridStyle = computed(() => {
   const count = Math.max(1, timeline.value.ticks.length)
   return {
@@ -115,15 +148,25 @@ function resolveBarClasses(plan: PersonalWorkspacePlan): string {
 const barViewMap = computed(() => {
   const map = new Map<string, GanttBarViewModel>()
   const session = dragSession.value
-  const { startAt: winStart, endAt: winEnd } = timeline.value
+  const { startAt: winStart, endAt: winEnd, minTrackWidthPx } = timeline.value
 
   for (const plan of allVisiblePlans.value) {
     const range =
       session && session.plan.id === plan.id
         ? { startAt: session.previewStartAt, endAt: session.previewEndAt }
         : { startAt: plan.startAt, endAt: plan.endAt }
+    const geometry = computeGanttBarGeometry(range, winStart, winEnd, {
+      minTrackWidthPx,
+      minBarWidthPx: 24,
+    })
+    const barWidthPx = (geometry.widthPercent / 100) * minTrackWidthPx
+    const isCompact = barWidthPx < 36
+    const showResizeHandles = plan.source === 'personal' && barWidthPx >= 36
     map.set(plan.id, {
-      geometry: computeGanttBarGeometry(range, winStart, winEnd),
+      geometry,
+      barWidthPx,
+      isCompact,
+      showResizeHandles,
       classes: resolveBarClasses(plan),
       tooltip: buildSchedulePlanTooltip(plan, range, overlapMap.value.get(plan.id) ?? []),
     })
@@ -144,8 +187,28 @@ function scheduleSuppressClickReset(planId: string): void {
   }
 }
 
+//判断指针事件是否属于当前拖拽会话（兼容无 pointerId 的合成事件）
+function matchesActivePointer(expected: number | null, actual: unknown): boolean {
+  if (expected === null || typeof actual !== 'number') return true
+  return expected === actual
+}
+
+//安全释放指针捕获，兼容非捕获或已断开节点
+function releaseActivePointerCapture(): void {
+  const active = dragSession.value ?? projectDragWatch
+  if (!active?.captureEl || active.pointerId === null) return
+  try {
+    if (active.captureEl.hasPointerCapture?.(active.pointerId)) {
+      active.captureEl.releasePointerCapture(active.pointerId)
+    }
+  } catch {
+    //忽略非活跃指针捕获释放异常
+  }
+}
+
 //管理拖拽改期的全局指针监听注册、移动预览、提交与取消清理
 function detachDragListeners(): void {
+  releaseActivePointerCapture()
   if (typeof window === 'undefined') return
   window.removeEventListener('pointermove', handlePointerMove)
   window.removeEventListener('pointerup', handlePointerUp)
@@ -162,12 +225,16 @@ function cancelDrag(): void {
 
 function handleDragKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
+    if (dragSession.value?.moved) {
+      scheduleSuppressClickReset(dragSession.value.plan.id)
+    }
     cancelDrag()
   }
 }
 
 function handlePointerMove(event: PointerEvent): void {
   if (projectDragWatch) {
+    if (!matchesActivePointer(projectDragWatch.pointerId, event.pointerId)) return
     if (Math.abs(event.clientX - projectDragWatch.startClientX) >= 4) {
       const blockedPlan = projectDragWatch.plan
       cancelDrag()
@@ -178,13 +245,22 @@ function handlePointerMove(event: PointerEvent): void {
   }
 
   const session = dragSession.value
-  if (!session || session.trackWidthPx <= 0) return
+  if (!session || !matchesActivePointer(session.pointerId, event.pointerId) || session.trackWidthPx <= 0) return
 
   const deltaPx = event.clientX - session.startClientX
   if (!session.moved && Math.abs(deltaPx) < 4) return
 
   const deltaMs = (deltaPx / session.trackWidthPx) * timeline.value.durationMs
   const nextRange = computeDraggedPlanRange(session.plan, deltaMs, session.kind, mode.value)
+
+  //吸附后区间未变化时不更新响应式会话，避免每移动 1px 重建全量计划几何
+  if (
+    session.moved &&
+    nextRange.startAt === session.previewStartAt &&
+    nextRange.endAt === session.previewEndAt
+  ) {
+    return
+  }
 
   dragSession.value = {
     ...session,
@@ -194,13 +270,15 @@ function handlePointerMove(event: PointerEvent): void {
   }
 }
 
-function handlePointerUp(): void {
+function handlePointerUp(event: PointerEvent): void {
   if (projectDragWatch) {
+    if (!matchesActivePointer(projectDragWatch.pointerId, event.pointerId)) return
     cancelDrag()
     return
   }
 
   const session = dragSession.value
+  if (session && !matchesActivePointer(session.pointerId, event.pointerId)) return
   detachDragListeners()
   dragSession.value = null
 
@@ -220,8 +298,19 @@ function handlePointerUp(): void {
   }
 }
 
-function handlePointerCancel(): void {
+function handlePointerCancel(event: PointerEvent): void {
+  const active = dragSession.value ?? projectDragWatch
+  if (active && !matchesActivePointer(active.pointerId, event.pointerId)) return
   cancelDrag()
+}
+
+function capturePointerSafely(el: HTMLElement | null, pointerId: number | null): void {
+  if (!el || pointerId === null || typeof el.setPointerCapture !== 'function') return
+  try {
+    el.setPointerCapture(pointerId)
+  } catch {
+    //忽略合成事件或不支持指针捕获的环境异常
+  }
 }
 
 function startBarDrag(
@@ -231,10 +320,19 @@ function startBarDrag(
 ): void {
   if (event.button !== 0) return
 
+  const captureEl = event.currentTarget as HTMLElement | null
+  const pointerId = typeof event.pointerId === 'number' ? event.pointerId : null
+
   //PRD 6.5 US-ME-05：项目计划仅在确认为拖拽（位移 >= 4px）时拦截并提示，允许正常单击打开详情
   if (plan.source === 'project') {
     cancelDrag()
-    projectDragWatch = { plan, startClientX: event.clientX }
+    projectDragWatch = {
+      plan,
+      pointerId,
+      captureEl,
+      startClientX: event.clientX,
+    }
+    capturePointerSafely(captureEl, pointerId)
     window.addEventListener('pointermove', handlePointerMove)
     window.addEventListener('pointerup', handlePointerUp)
     window.addEventListener('pointercancel', handlePointerCancel)
@@ -242,8 +340,7 @@ function startBarDrag(
     return
   }
 
-  const barEl = event.currentTarget as HTMLElement | null
-  const trackEl = barEl?.closest('.gantt-track-lane') as HTMLElement | null
+  const trackEl = captureEl?.closest('.gantt-track-lane') as HTMLElement | null
   const trackWidthPx = trackEl?.getBoundingClientRect().width ?? 0
   if (trackWidthPx <= 0) return
 
@@ -252,12 +349,15 @@ function startBarDrag(
   dragSession.value = {
     plan,
     kind,
+    pointerId,
+    captureEl,
     startClientX: event.clientX,
     trackWidthPx,
     previewStartAt: plan.startAt,
     previewEndAt: plan.endAt,
     moved: false,
   }
+  capturePointerSafely(captureEl, pointerId)
 
   window.addEventListener('pointermove', handlePointerMove)
   window.addEventListener('pointerup', handlePointerUp)
@@ -275,10 +375,33 @@ function handleBarClick(plan: PersonalWorkspacePlan): void {
 }
 //拖拽结束后通过 suppressNextClickPlanId 拦截紧随其后的合成 click，避免松手误弹编辑抽屉
 
-//切换缩放或翻页时主动取消未结束拖拽
+//切换缩放、翻页或拖拽目标被外部移除/改期/折叠时主动取消未结束拖拽
 watch([mode, anchor], () => {
   cancelDrag()
 })
+
+watch(
+  [() => props.buckets, () => props.collapsedGroupIds],
+  ([buckets, collapsed]) => {
+    const session = dragSession.value
+    if (!session) return
+    const ownerBucket = buckets.find((bucket) =>
+      bucket.plans.some((plan) => plan.id === session.plan.id),
+    )
+    if (!ownerBucket || collapsed.has(ownerBucket.id)) {
+      cancelDrag()
+      return
+    }
+    const latestPlan = ownerBucket.plans.find((plan) => plan.id === session.plan.id)
+    if (
+      !latestPlan ||
+      latestPlan.startAt !== session.plan.startAt ||
+      latestPlan.endAt !== session.plan.endAt
+    ) {
+      cancelDrag()
+    }
+  },
+)
 
 //判断虚拟项目计划组边界位置，并在组件卸载时清理残留拖拽监听与定时器
 function isVirtualFirst(bucketId: string): boolean {
@@ -319,7 +442,9 @@ onBeforeUnmount(() => {
 
     <div
       v-if="dragSession?.moved"
-      class="ui-type-meta border border-accent bg-accent/10 px-3 py-1.5 text-accent"
+      class="ui-type-meta pointer-events-none fixed bottom-5 left-1/2 z-[var(--ui-z-header)] -translate-x-1/2 whitespace-nowrap border border-accent bg-paper px-3.5 py-2 text-accent shadow-lg"
+      role="status"
+      aria-live="polite"
     >
       正在调整「{{ dragSession.plan.title }}」：{{
         formatPlanRange(dragSession.previewStartAt, dragSession.previewEndAt)
@@ -349,10 +474,14 @@ onBeforeUnmount(() => {
             :style="{ gridTemplateColumns: `repeat(${timeline.ticks.length}, minmax(0, 1fr))` }"
           >
             <div
-              v-for="tick in timeline.ticks"
+              v-for="(tick, tickIndex) in headerTicks"
               :key="tick.timestamp"
               class="ui-type-meta truncate border-r border-line-soft/70 px-1 py-2 text-center text-[10px] text-muted last:border-r-0"
-              :class="{ 'border-r-line! font-semibold text-ink!': tick.major }"
+              :class="{
+                'border-l border-l-line! font-semibold text-ink!': tick.major && tickIndex > 0,
+                'font-semibold text-ink!': tick.major && tickIndex === 0,
+              }"
+              :style="{ gridColumn: `span ${tick.span} / span ${tick.span}` }"
             >
               {{ tick.label }}
             </div>
@@ -423,8 +552,11 @@ onBeforeUnmount(() => {
               <div class="gantt-track-lane relative h-14" :style="trackGridStyle">
                 <div
                   v-if="barViewMap.get(plan.id)?.geometry.visible"
-                  class="gantt-bar absolute top-2 bottom-2 z-[1] flex items-center overflow-hidden border px-2 select-none"
-                  :class="barViewMap.get(plan.id)!.classes"
+                  class="gantt-bar absolute top-2 bottom-2 z-[1] flex touch-pan-y items-center overflow-hidden border select-none"
+                  :class="[
+                    barViewMap.get(plan.id)!.classes,
+                    barViewMap.get(plan.id)!.isCompact ? 'px-1' : 'px-2',
+                  ]"
                   :style="{
                     left: `${barViewMap.get(plan.id)!.geometry.leftPercent}%`,
                     width: `${barViewMap.get(plan.id)!.geometry.widthPercent}%`,
@@ -438,19 +570,30 @@ onBeforeUnmount(() => {
                   @keydown.space.prevent="emit('select-plan', plan)"
                 >
                   <span
-                    v-if="plan.source === 'personal'"
+                    v-if="
+                      barViewMap.get(plan.id)!.showResizeHandles &&
+                      !barViewMap.get(plan.id)!.geometry.clippedStart
+                    "
                     class="gantt-bar__handle absolute top-0 bottom-0 left-0 w-1.5 cursor-ew-resize hover:bg-accent/50"
                     title="拖动调整开始时间"
                     @pointerdown.stop="startBarDrag($event, plan, 'resize-start')"
+                    @click.stop
                   />
-                  <span class="ui-type-support truncate font-medium text-ink">
+                  <span
+                    v-if="!barViewMap.get(plan.id)!.isCompact"
+                    class="ui-type-support truncate font-medium text-ink"
+                  >
                     {{ plan.title }}
                   </span>
                   <span
-                    v-if="plan.source === 'personal'"
+                    v-if="
+                      barViewMap.get(plan.id)!.showResizeHandles &&
+                      !barViewMap.get(plan.id)!.geometry.clippedEnd
+                    "
                     class="gantt-bar__handle absolute top-0 right-0 bottom-0 w-1.5 cursor-ew-resize hover:bg-accent/50"
                     title="拖动调整结束时间"
                     @pointerdown.stop="startBarDrag($event, plan, 'resize-end')"
+                    @click.stop
                   />
                 </div>
               </div>

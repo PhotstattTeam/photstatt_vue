@@ -14,6 +14,8 @@ export type PlanRepositoryErrorCode =
   | 'VALIDATION_ERROR'
   | 'STORAGE_UNAVAILABLE'
   | 'STORAGE_QUOTA_EXCEEDED'
+  | 'STORAGE_CORRUPTED'
+  | 'UNSUPPORTED_VERSION'
 
 export class PlanRepositoryError extends Error {
   readonly code: PlanRepositoryErrorCode
@@ -42,6 +44,8 @@ export type PlanGroupRepositoryErrorCode =
   | 'VALIDATION_ERROR'
   | 'STORAGE_UNAVAILABLE'
   | 'STORAGE_QUOTA_EXCEEDED'
+  | 'STORAGE_CORRUPTED'
+  | 'UNSUPPORTED_VERSION'
 
 export class PlanGroupRepositoryError extends Error {
   readonly code: PlanGroupRepositoryErrorCode

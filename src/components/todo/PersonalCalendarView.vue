@@ -2,7 +2,7 @@
 //个人工作日历视图：支持月（按天）、周（按小时）、日（5 分钟刻度）三视图与空白时段新建
 //纯网格、刻度吸附与悬浮提示逻辑位于 src/utils/plan-schedule-layout.ts，二期接入项目计划无需改组件结构。
 
-import { computed } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { UiText } from 'photstatt-ui'
 
 import { useScheduleNavigation } from '@/composables/use-schedule-navigation'
@@ -60,6 +60,9 @@ const { mode, anchor, heading, handleModeChange, goPrev, goNext, goToday } =
     getNow: () => props.now,
   })
 
+const weekScrollRef = ref<HTMLElement | null>(null)
+const dayScrollRef = ref<HTMLElement | null>(null)
+
 //派生月/周/日三种视图的网格与事件定位数据（月视图预计算每条轨道与每日隐藏条数，避免模板高频重复过滤）
 const monthWeeks = computed(() =>
   buildMonthGrid(anchor.value, props.plans, props.now).map((week) => {
@@ -91,11 +94,52 @@ const activeDayStart = computed(() => getLocalDayStart(anchor.value))
 const weekEventsByDay = computed(() =>
   weekDays.value.map((day) => ({
     day,
-    events: buildDayTimeGridEvents(day.dayStart, props.plans),
+    events: buildDayTimeGridEvents(day.dayStart, props.plans, {
+      minVisualDurationMs: 30 * 60_000,
+    }),
   })),
 )
 
-const dayEvents = computed(() => buildDayTimeGridEvents(activeDayStart.value, props.plans))
+const dayEvents = computed(() =>
+  buildDayTimeGridEvents(activeDayStart.value, props.plans, {
+    minVisualDurationMs: 15 * 60_000,
+  }),
+)
+
+//进入周或日视图时自动滚至首条计划前 30 分钟或 08:00，避免白天计划藏在可视区下方
+async function scrollTimeGridToRelevantHour(): Promise<void> {
+  if (mode.value === 'month') return
+  await nextTick()
+  const container = mode.value === 'week' ? weekScrollRef.value : dayScrollRef.value
+  if (!container || container.scrollHeight <= container.clientHeight) return
+
+  let targetMinutes = 8 * 60
+  if (mode.value === 'day' && dayEvents.value.length > 0) {
+    const earliestTop = Math.min(...dayEvents.value.map((ev) => ev.topPercent))
+    const earliestMinutes = (earliestTop / 100) * 24 * 60
+    if (earliestMinutes < targetMinutes) {
+      targetMinutes = Math.max(0, earliestMinutes - 30)
+    }
+  } else if (mode.value === 'week') {
+    const allTops = weekEventsByDay.value.flatMap((col) => col.events.map((ev) => ev.topPercent))
+    if (allTops.length > 0) {
+      const earliestMinutes = (Math.min(...allTops) / 100) * 24 * 60
+      if (earliestMinutes < targetMinutes) {
+        targetMinutes = Math.max(0, earliestMinutes - 30)
+      }
+    }
+  }
+
+  container.scrollTop = Math.round((targetMinutes / (24 * 60)) * container.scrollHeight)
+}
+
+watch([mode, activeDayStart], () => {
+  void scrollTimeGridToRelevantHour()
+})
+
+onMounted(() => {
+  void scrollTimeGridToRelevantHour()
+})
 
 function jumpToDay(dayStart: number): void {
   anchor.value = dayStart
@@ -174,33 +218,33 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
           <div
             v-for="(day, colIdx) in week.days"
             :key="day.dateKey"
-            class="calendar-month__cell flex flex-col justify-between border-r border-line-soft p-1.5 transition-colors duration-120 last:border-r-0 hover:bg-hover/60"
+            class="calendar-month__cell relative flex flex-col justify-between border-r border-line-soft p-1.5 transition-colors duration-120 last:border-r-0 hover:bg-hover/60"
             :class="{
               'bg-subtle/60 text-muted': !day.inCurrentMonth,
               'bg-accent/6': day.isToday,
             }"
-            role="button"
-            tabindex="0"
-            :aria-label="`${day.dateKey}，点击新建个人计划`"
-            @click="handleEmptySlotClick(day.dayStart)"
-            @keydown.enter.prevent="handleEmptySlotClick(day.dayStart)"
-            @keydown.space.prevent="handleEmptySlotClick(day.dayStart)"
           >
-            <div class="flex items-center justify-between">
+            <button
+              type="button"
+              class="calendar-month__slot absolute inset-0 z-0 cursor-pointer border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+              :aria-label="`${day.dateKey}，点击新建个人计划`"
+              @click="handleEmptySlotClick(day.dayStart)"
+            />
+            <div class="pointer-events-none relative z-[1] flex items-center justify-between">
               <button
                 type="button"
-                class="ui-type-meta inline-flex size-6 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-ink hover:text-accent"
+                class="ui-type-meta pointer-events-auto inline-flex size-6 cursor-pointer items-center justify-center border-0 bg-transparent p-0 text-ink hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                 :class="{ 'bg-accent! text-on-dark!': day.isToday }"
                 :title="`切换到 ${day.dateKey} 日视图`"
-                @click.stop="jumpToDay(day.dayStart)"
+                @click="jumpToDay(day.dayStart)"
               >
                 {{ day.dayOfMonth }}
               </button>
               <button
                 v-if="(week.hiddenCounts[colIdx] ?? 0) > 0"
                 type="button"
-                class="ui-type-meta cursor-pointer border-0 bg-transparent px-1 py-0 text-accent hover:underline"
-                @click.stop="jumpToDay(day.dayStart)"
+                class="ui-type-meta pointer-events-auto cursor-pointer border-0 bg-transparent px-1 py-0 text-accent hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                @click="jumpToDay(day.dayStart)"
               >
                 +{{ week.hiddenCounts[colIdx] }}
               </button>
@@ -267,7 +311,7 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
           </button>
         </div>
 
-        <div class="max-h-[34rem] overflow-y-auto">
+        <div ref="weekScrollRef" class="max-h-[34rem] overflow-y-auto">
           <div class="grid grid-cols-[4rem_repeat(7,minmax(0,1fr))]">
             <!-- 左侧小时标尺 -->
             <div class="border-r border-line-soft bg-subtle/40">
@@ -300,8 +344,11 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
                 v-for="ev in column.events"
                 :key="ev.plan.id"
                 type="button"
-                class="calendar-time-event absolute z-[2] flex cursor-pointer flex-col gap-0.5 overflow-hidden border px-1.5 py-1 text-left transition-colors duration-120 hover:z-[3] hover:border-accent"
-                :class="resolvePlanBlockClasses(ev.plan)"
+                class="calendar-time-event absolute z-[2] flex min-h-[1.5rem] cursor-pointer flex-col gap-0.5 overflow-hidden border px-1.5 text-left transition-colors duration-120 hover:z-[3] hover:border-accent"
+                :class="[
+                  resolvePlanBlockClasses(ev.plan),
+                  ev.heightPercent < 3 ? 'justify-center py-0.5' : 'py-1',
+                ]"
                 :style="{
                   top: `${ev.topPercent}%`,
                   height: `${ev.heightPercent}%`,
@@ -317,7 +364,7 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
                 >
                   {{ ev.plan.title }}
                 </span>
-                <span class="ui-type-meta truncate text-muted">
+                <span v-if="ev.heightPercent >= 3" class="ui-type-meta truncate text-muted">
                   {{ ev.plan.source === 'project' ? '项目' : '自建' }} ·
                   {{ formatWeekEventTimeLabel(ev) }}
                 </span>
@@ -339,7 +386,7 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
         </UiText>
       </div>
 
-      <div class="max-h-[34rem] overflow-y-auto">
+      <div ref="dayScrollRef" class="max-h-[34rem] overflow-y-auto">
         <div class="grid grid-cols-[4.5rem_minmax(0,1fr)]">
           <!-- 5 分钟刻度标尺（整点与半点显标） -->
           <div class="border-r border-line-soft bg-subtle/40">
@@ -383,8 +430,11 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
               v-for="ev in dayEvents"
               :key="ev.plan.id"
               type="button"
-              class="calendar-day-event absolute z-[2] flex cursor-pointer flex-col gap-1 overflow-hidden border px-2.5 py-1.5 text-left transition-colors duration-120 hover:z-[3] hover:border-accent"
-              :class="resolvePlanBlockClasses(ev.plan)"
+              class="calendar-day-event absolute z-[2] flex min-h-[1.75rem] cursor-pointer flex-col gap-1 overflow-hidden border text-left transition-colors duration-120 hover:z-[3] hover:border-accent"
+              :class="[
+                resolvePlanBlockClasses(ev.plan),
+                ev.heightPercent < 1.5 ? 'justify-center px-2 py-0.5' : 'px-2.5 py-1.5',
+              ]"
               :style="{
                 top: `${ev.topPercent}%`,
                 height: `${ev.heightPercent}%`,
@@ -407,7 +457,7 @@ function resolvePlanBlockClasses(plan: PersonalWorkspacePlan): string {
                   compact
                 />
               </div>
-              <span class="ui-type-meta text-muted">
+              <span v-if="ev.heightPercent >= 1.5" class="ui-type-meta text-muted">
                 {{ formatPlanRange(ev.plan.startAt, ev.plan.endAt) }} ·
                 {{ PLAN_STATUS_LABELS[ev.plan.status] }}
               </span>

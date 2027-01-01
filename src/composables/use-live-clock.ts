@@ -15,6 +15,7 @@ export function useLiveClock(intervalMs = DEFAULT_CLOCK_INTERVAL_MS) {
   const now = ref(Date.now())
   let timerId: number | null = null
   let lastResumeRefreshAt = 0
+  let lastResumeMono = -Infinity
 
   function refreshNow(): void {
     now.value = Date.now()
@@ -22,20 +23,50 @@ export function useLiveClock(intervalMs = DEFAULT_CLOCK_INTERVAL_MS) {
 
   function refreshOnResume(): void {
     const current = Date.now()
-    if (current - lastResumeRefreshAt < FOCUS_DEDUPE_WINDOW_MS) return
+    const hasPerfNow =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+    if (hasPerfNow) {
+      const mono = performance.now()
+      if (mono - lastResumeMono < FOCUS_DEDUPE_WINDOW_MS) return
+      lastResumeMono = mono
+      lastResumeRefreshAt = current
+      now.value = current
+      return
+    }
+    if (current >= lastResumeRefreshAt && current - lastResumeRefreshAt < FOCUS_DEDUPE_WINDOW_MS) {
+      return
+    }
     lastResumeRefreshAt = current
     now.value = current
+  }
+
+  //默认 60 秒周期时自动对齐到下一整分触发，避免时钟最长延迟近 1 分钟
+  function computeNextDelayMs(): number {
+    if (safeIntervalMs === DEFAULT_CLOCK_INTERVAL_MS) {
+      return Math.max(50, safeIntervalMs - (Date.now() % safeIntervalMs))
+    }
+    return safeIntervalMs
+  }
+
+  function scheduleNextTick(): void {
+    if (typeof window === 'undefined') return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    timerId = window.setTimeout(() => {
+      timerId = null
+      refreshNow()
+      scheduleNextTick()
+    }, computeNextDelayMs())
   }
 
   function startTimer(): void {
     if (timerId !== null || typeof window === 'undefined') return
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-    timerId = window.setInterval(refreshNow, safeIntervalMs)
+    scheduleNextTick()
   }
 
   function stopTimer(): void {
     if (timerId !== null && typeof window !== 'undefined') {
-      window.clearInterval(timerId)
+      window.clearTimeout(timerId)
       timerId = null
     }
   }

@@ -71,10 +71,19 @@ describe('LocalPlanGroupRepository', () => {
     })
   })
 
-  it('recovers gracefully from corrupted storage payload', async () => {
+  it('rejects corrupted or unsupported-version storage payload without overwriting, and filters invalid items', async () => {
     const repo = new LocalPlanGroupRepository('broken@example.com')
     window.localStorage.setItem(repo.storageKey, '{bad json')
-    expect(await repo.list()).toEqual([])
+    await expect(repo.list()).rejects.toMatchObject({ code: 'STORAGE_CORRUPTED' })
+    await expect(repo.create({ name: '不应覆写' })).rejects.toMatchObject({
+      code: 'STORAGE_CORRUPTED',
+    })
+    expect(window.localStorage.getItem(repo.storageKey)).toBe('{bad json')
+
+    const futurePayload = JSON.stringify({ version: 2, groups: [{ id: 'g-future', name: '未来' }] })
+    window.localStorage.setItem(repo.storageKey, futurePayload)
+    await expect(repo.list()).rejects.toMatchObject({ code: 'UNSUPPORTED_VERSION' })
+    expect(window.localStorage.getItem(repo.storageKey)).toBe(futurePayload)
 
     window.localStorage.setItem(
       repo.storageKey,

@@ -27,14 +27,29 @@ const articleWordCountCache = new WeakMap<
   { content: string; count: number }
 >()
 
-//自动统计整篇 Markdown 文档正文字数（按文章对象与正文内容做 WeakMap 缓存，避免列表重渲染重复正则扫描）
+const MAX_WORD_COUNT_CONTENT_CACHE = 200
+const contentWordCountCache = new Map<string, number>()
+
+//自动统计整篇 Markdown 文档正文字数（先查 WeakMap 再查有界正文缓存，避免仓储克隆新对象后重复正则扫描）
 export function countArticleWords(article: Pick<DocArticle, 'content'>): number {
   const cached = articleWordCountCache.get(article)
   if (cached && cached.content === article.content) {
     return cached.count
   }
+  const contentCached = contentWordCountCache.get(article.content)
+  if (contentCached !== undefined) {
+    articleWordCountCache.set(article, { content: article.content, count: contentCached })
+    return contentCached
+  }
   const count = countTextWords(stripMarkdownForWordCount(article.content))
   articleWordCountCache.set(article, { content: article.content, count })
+  if (contentWordCountCache.size >= MAX_WORD_COUNT_CONTENT_CACHE) {
+    const oldestKey = contentWordCountCache.keys().next().value
+    if (oldestKey !== undefined) {
+      contentWordCountCache.delete(oldestKey)
+    }
+  }
+  contentWordCountCache.set(article.content, count)
   return count
 }
 //字数直接从 Markdown 正文实时派生，避免手动维护字数字段出现偏差

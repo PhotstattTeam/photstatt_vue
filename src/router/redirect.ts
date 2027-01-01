@@ -3,8 +3,8 @@
 
 import { isSafeRootRelativePath } from '@/utils/url'
 
-//认证公开页路径，登录或注册完成后不应再跳回这些页面形成循环
-const AUTH_PATHS = new Set(['/login', '/register'])
+//认证公开页与错误拦截页路径，登录或注册完成后不应再跳回这些页面形成循环
+const AUTH_PATHS = new Set(['/login', '/register', '/403'])
 const LOCAL_ORIGIN = 'http://local.invalid'
 
 function isAuthPathname(pathname: string): boolean {

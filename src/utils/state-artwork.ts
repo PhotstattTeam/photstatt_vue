@@ -12,7 +12,7 @@ export const STATE_ARTWORK_KEYS = [
   'request_timeout',
   'too_many_requests',
 ] as const
-//gone-ren.png 暂未纳入映射表，后续换图后按需补登
+//gone-ren.webp 暂未纳入映射表，后续换图后按需补登
 
 //推导状态插画联合键类型
 export type StateArtworkKey = (typeof STATE_ARTWORK_KEYS)[number]
@@ -40,7 +40,7 @@ export interface ResolvedStateArtwork extends StateArtworkMeta {
 export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   access: {
     key: 'access',
-    filename: 'Access-ren.png',
+    filename: 'Access-ren.webp',
     httpStatus: 200,
     defaultTitle: '验证通过ヾ(≧▽≦*)o',
     defaultDescription: '操作已顺利完成，欢迎继续使用( •̀ ω •́ )✧',
@@ -49,7 +49,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   not_found: {
     key: 'not_found',
-    filename: 'NotFound-ren.png',
+    filename: 'NotFound-ren.webp',
     httpStatus: 404,
     defaultTitle: '未找到对应内容_(:з)∠)_',
     defaultDescription: '貌似并没有与之相匹配的项目呢=_=',
@@ -58,7 +58,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   illegal_action: {
     key: 'illegal_action',
-    filename: 'illegalAction-ren.png',
+    filename: 'illegalAction-ren.webp',
     httpStatus: 403,
     defaultTitle: '操作受限或无访问权限(ﾟДﾟ*)ﾉ',
     defaultDescription: '当前操作不符合规则或账号无权查看该资源(///￣皿￣)○～',
@@ -67,7 +67,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   internal_server_error: {
     key: 'internal_server_error',
-    filename: 'InternalServerError-ren.png',
+    filename: 'InternalServerError-ren.webp',
     httpStatus: 500,
     defaultTitle: '你找到服务器大人了吗喵？我们也在努力找呢喵~',
     defaultDescription: '加载内容时发生异常，请稍后刷新重试(。・ω・。)',
@@ -76,7 +76,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   request_timeout: {
     key: 'request_timeout',
-    filename: 'RequestTimeout-ren.png',
+    filename: 'RequestTimeout-ren.webp',
     httpStatus: 408,
     defaultTitle: '看来你的网络被小恐龙占据了喵~刷新一下试试喵~',
     defaultDescription: '当前响应时间较长，请检查网络后重新尝试o((>ω< ))o',
@@ -85,7 +85,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
   },
   too_many_requests: {
     key: 'too_many_requests',
-    filename: 'TooManyRequests-ren.png',
+    filename: 'TooManyRequests-ren.webp',
     httpStatus: 429,
     defaultTitle: '操作过于频繁o(≧口≦)o',
     defaultDescription: '按了太多次了了喵！~要坏掉了喵~',
@@ -93,7 +93,7 @@ export const STATE_ARTWORKS: Record<StateArtworkKey, StateArtworkMeta> = {
     tone: 'warning',
   },
 }
-//全部为透明底 PNG 立绘，统一配合 StateCharacterCard 破框模式展示
+//全部为透明底 WebP 立绘，统一配合 StateCharacterCard 破框模式展示
 
 //拼装状态人物图静态访问地址
 export function resolveStateArtworkUrl(key: StateArtworkKey, baseUrl?: string): string {

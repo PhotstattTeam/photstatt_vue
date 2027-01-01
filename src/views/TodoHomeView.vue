@@ -15,6 +15,7 @@ import {
   UiRadioButton,
   UiRadioGroup,
   UiSelect,
+  UiSkeleton,
   UiSpin,
   UiStatistic,
   UiTag,
@@ -33,6 +34,7 @@ import PersonalCalendarView from '@/components/todo/PersonalCalendarView.vue'
 import PersonalGanttView from '@/components/todo/PersonalGanttView.vue'
 import PlanGroupHeader from '@/components/todo/PlanGroupHeader.vue'
 import PlanGroupManager from '@/components/todo/PlanGroupManager.vue'
+import PlanInlineTaskList from '@/components/todo/PlanInlineTaskList.vue'
 import PlanSourceBadge from '@/components/todo/PlanSourceBadge.vue'
 import PlanTagBadge from '@/components/todo/PlanTagBadge.vue'
 import TodoEditorDrawer, {
@@ -47,13 +49,20 @@ import {
   PLAN_SOURCE_LABELS,
   PLAN_STATUSES,
   PLAN_STATUS_LABELS,
-  PLAN_STATUS_TAG_TYPES,
-  type PersonalPlan,
   type PersonalWorkspacePlan,
   type PlanImage,
   type PlanSource,
   type PlanStatus,
+  type PlanTaskStatus,
 } from '@/types/TodoConstant'
+
+//映射计划四态对应的轻量状态圆点颜色（避免常规状态占用高对比度标签）
+const PLAN_STATUS_DOT_CLASSES: Record<PlanStatus, string> = {
+  not_started: 'bg-muted/60',
+  in_progress: 'bg-accent',
+  completed: 'bg-success',
+  cancelled: 'bg-muted/40',
+}
 import {
   clampPlanProgress,
   collectUniquePlanTags,
@@ -63,11 +72,17 @@ import {
 } from '@/utils/plan'
 import {
   buildWorkspaceGroupBuckets,
+  clearWorkspaceFilterState,
+  DEFAULT_WORKSPACE_FILTER_STATE,
   filterPlans,
+  filterVisibleWorkspacePlans,
   hasActivePlanFilter,
   readGroupViewPreferences,
+  readWorkspaceFilterState,
   writeGroupViewPreferences,
+  writeWorkspaceFilterState,
   type GroupViewPreferences,
+  type WorkspaceFilterState,
   type WorkspaceGroupBucket,
 } from '@/utils/plan-filter'
 import { getPlanSummary } from '@/utils/plan-insights'
@@ -103,18 +118,51 @@ const deletingPlanId = ref<string | null>(null)
 const previewVisible = ref(false)
 const previewImages = ref<PlanImage[]>([])
 const previewIndex = ref(0)
+let isUnmounted = false
 
 //维护当前账号的分组折叠与虚拟项目计划组排序偏好（仅存本人本地）
 const groupPrefs = ref<GroupViewPreferences>(readGroupViewPreferences(authStore.currentEmail))
 const collapsedGroupIds = computed(() => new Set(groupPrefs.value.collapsedIds))
 
-//维护词条、有效日期、标签、计划组、来源与状态检索状态（切视图保持）
-const searchKeyword = ref('')
-const filterDate = ref<number | null>(null)
-const selectedTag = ref<string | null>(null)
-const selectedGroupId = ref<string | null>(null)
-const selectedSource = ref<'all' | PlanSource>('all')
-const selectedStatus = ref<'all' | PlanStatus>('all')
+//维护词条、有效日期、标签、计划组、来源与状态检索状态（会话内持久化并在切视图时保持）
+const initialFilters = readWorkspaceFilterState(authStore.currentEmail)
+const searchKeyword = ref(initialFilters.keyword)
+const filterDate = ref<number | null>(initialFilters.date)
+const selectedTag = ref<string | null>(initialFilters.tag)
+const selectedGroupId = ref<string | null>(initialFilters.groupId)
+const selectedSource = ref<'all' | PlanSource>(initialFilters.source)
+const selectedStatus = ref<'all' | PlanStatus>(initialFilters.status)
+let hydratingFilters = false
+
+function applyFilterState(next: WorkspaceFilterState): void {
+  hydratingFilters = true
+  try {
+    searchKeyword.value = next.keyword
+    filterDate.value = next.date
+    selectedTag.value = next.tag
+    selectedGroupId.value = next.groupId
+    selectedSource.value = next.source
+    selectedStatus.value = next.status
+  } finally {
+    hydratingFilters = false
+  }
+}
+
+watch(
+  [searchKeyword, filterDate, selectedTag, selectedGroupId, selectedSource, selectedStatus],
+  () => {
+    if (hydratingFilters || !authStore.currentEmail) return
+    writeWorkspaceFilterState(authStore.currentEmail, {
+      keyword: searchKeyword.value,
+      date: filterDate.value,
+      tag: selectedTag.value,
+      groupId: selectedGroupId.value,
+      source: selectedSource.value,
+      status: selectedStatus.value,
+    })
+  },
+  { flush: 'sync' },
+)
 
 const sourceFilterOptions: UiSelectOption[] = [
   { label: '全部来源', value: 'all' },
@@ -132,8 +180,10 @@ const statusFilterOptions: UiSelectOption[] = [
   })),
 ]
 
-//当前个人工作区可见计划（二期接入后端后可在此合并分配给我的项目计划）
-const workspacePlans = computed<PersonalWorkspacePlan[]>(() => todoStore.plans)
+//当前个人工作区可见计划（统一排除已归档项目计划；二期可在此合并分配给我的项目计划）
+const workspacePlans = computed<PersonalWorkspacePlan[]>(() =>
+  filterVisibleWorkspacePlans(todoStore.plans),
+)
 const workspaceSummary = computed(() => getPlanSummary(workspacePlans.value))
 const validPersonalGroupIds = computed(
   () => new Set(todoStore.groups.map((group) => group.id)),
@@ -161,23 +211,47 @@ const hasGroupBar = computed(
     allGroupBuckets.value.some((bucket) => bucket.kind === 'project'),
 )
 
-//标签被删光时自动清除筛选
-watch(availableTags, (tags) => {
-  if (!selectedTag.value) return
-  const stillExists = tags.some((tag) => tag.key === selectedTag.value)
-  if (!stillExists) {
-    selectedTag.value = null
-  }
-})
+//标签被删光时自动清除筛选（等待首轮计划加载完成且非加载/报错态后再校正）
+watch(
+  [availableTags, () => todoStore.plansLoaded, () => todoStore.loading, () => todoStore.loadError],
+  ([tags, loaded, loading, loadError]) => {
+    if (!selectedTag.value || !loaded || loading || loadError) return
+    const stillExists = tags.some((tag) => tag.key === selectedTag.value)
+    if (!stillExists) {
+      selectedTag.value = null
+    }
+  },
+)
 
-//所选计划组被删除时自动回到全部
-watch(allGroupBuckets, (buckets) => {
-  if (!selectedGroupId.value) return
-  if (!buckets.some((bucket) => bucket.id === selectedGroupId.value)) {
-    selectedGroupId.value = null
-  }
-})
-//避免计划或计划组删除后页面一直卡在无匹配结果态
+//所选计划组被删除时自动回到全部（等待计划与计划组均完成首轮加载后再校正）
+watch(
+  [
+    allGroupBuckets,
+    () => todoStore.plansLoaded,
+    () => todoStore.groupsLoaded,
+    () => todoStore.loading,
+    () => todoStore.groupsLoading,
+    () => todoStore.loadError,
+    () => todoStore.groupsLoadError,
+  ],
+  ([buckets, plansLoaded, groupsLoaded, plansLoading, groupsLoading, plansError, groupsError]) => {
+    if (
+      !selectedGroupId.value ||
+      !plansLoaded ||
+      !groupsLoaded ||
+      plansLoading ||
+      groupsLoading ||
+      plansError ||
+      groupsError
+    ) {
+      return
+    }
+    if (!buckets.some((bucket) => bucket.id === selectedGroupId.value)) {
+      selectedGroupId.value = null
+    }
+  },
+)
+//避免计划或计划组删除后页面一直卡在无匹配结果态，同时防止首屏异步加载前误清会话恢复的筛选条件
 
 //计算当前筛选状态与过滤后的计划列表
 const isFiltering = computed(() =>
@@ -290,9 +364,6 @@ const isSearchEmpty = computed(
     filteredPlans.value.length === 0,
 )
 
-//派生当前账号展示名称
-const currentUserName = computed(() => authStore.displayName || authStore.currentEmail || '本地用户')
-
 function handleViewModeChange(value: string | number | boolean): void {
   if (value === 'list' || value === 'calendar' || value === 'gantt') {
     viewMode.value = value
@@ -359,14 +430,12 @@ function moveVirtualGroup(payload: { groupId: string; direction: 'up' | 'down' }
 }
 //按当前可见虚拟项目组定位相邻目标再插回全量顺序，避免筛选隐藏中间组时点击上移/下移无响应
 
-//清空全部筛选条件
+//清空全部筛选条件并同步移除当前账号会话筛选键
 function clearFilters(): void {
-  searchKeyword.value = ''
-  filterDate.value = null
-  selectedTag.value = null
-  selectedGroupId.value = null
-  selectedSource.value = 'all'
-  selectedStatus.value = 'all'
+  applyFilterState(DEFAULT_WORKSPACE_FILTER_STATE)
+  if (authStore.currentEmail) {
+    clearWorkspaceFilterState(authStore.currentEmail)
+  }
 }
 
 //切换当前自定义标签筛选
@@ -434,7 +503,7 @@ watch(drawerVisible, (visible) => {
   }, 320)
 })
 
-//跨标签页删除当前正编辑的个人计划时自动关闭抽屉（校验同账号避免切号清空触发误报）
+//跨标签页删除当前正编辑的个人计划时自动关闭抽屉（校验同账号避免切号清空触发误报；交由退场定时器清空编辑项避免标题闪跳）
 watch(
   () => todoStore.plans,
   (plans) => {
@@ -443,32 +512,88 @@ watch(
     const targetId = editingPlan.value.id
     if (plans.some((plan) => plan.id === targetId)) return
     drawerVisible.value = false
-    editingPlan.value = null
-    initialDraft.value = null
-    editingPlanAccountEmail.value = ''
     message.warning('当前编辑的计划已在其他标签页被删除')
   },
 )
 
-//挂载时拉取当前邮箱名下计划与自建计划组
+//消耗来自其他页面（如数据统计）的待打开计划 ID，数据就绪后直接弹出抽屉
+watch(
+  [() => todoStore.pendingOpenPlanId, workspacePlans],
+  ([pendingId, plans]) => {
+    if (!pendingId) return
+    const matched = plans.find((plan) => plan.id === pendingId)
+    if (!matched) return
+    todoStore.consumePendingOpenPlan()
+    openEditDrawer(matched)
+  },
+  { immediate: true },
+)
+
+//挂载时拉取当前邮箱名下计划与自建计划组（已有加载完成快照时后台静默刷新避免切页闪烁）
 onMounted(() => {
+  if (todoStore.plansLoaded && !todoStore.loadError) {
+    void todoStore.load({ silent: true }).catch(() => {})
+    void todoStore.loadGroups({ silent: true }).catch(() => {})
+    return
+  }
   reloadPlans()
 })
 
 //卸载时主动清理可能残留的确认弹窗与延迟清理定时器
 onBeforeUnmount(() => {
+  isUnmounted = true
   cancelPendingEditingPlanClear()
   deletingPlanId.value = null
+  planTaskQueues.clear()
   dialog.destroyAll()
 })
 
-//跨标签页登出或切号时重置打开中的抽屉、弹窗、筛选态与分组偏好
+//维护行内子任务展开状态、单任务并发更新锁与按计划 ID 串行的写入队列
+const expandedTaskPlanIds = ref<Set<string>>(new Set())
+const updatingTaskKeys = ref<Set<string>>(new Set())
+const planTaskQueues = new Map<string, Promise<void>>()
+
+function hasBusyTasksForPlan(planId: string): boolean {
+  const prefix = `${planId}:`
+  for (const key of updatingTaskKeys.value) {
+    if (key.startsWith(prefix)) return true
+  }
+  return false
+}
+
+function toggleExpandTasks(planId: string): void {
+  const next = new Set(expandedTaskPlanIds.value)
+  if (next.has(planId)) {
+    next.delete(planId)
+  } else {
+    next.add(planId)
+  }
+  expandedTaskPlanIds.value = next
+}
+
+function getBusyTaskIds(planId: string): ReadonlySet<string> {
+  const prefix = `${planId}:`
+  const ids = new Set<string>()
+  for (const key of updatingTaskKeys.value) {
+    if (key.startsWith(prefix)) {
+      ids.add(key.slice(prefix.length))
+    }
+  }
+  return ids
+}
+
+//跨标签页登出或切号时重置打开中的抽屉、弹窗、分组偏好并同步新账号会话筛选态
 watch(
   () => authStore.currentEmail,
   (nextEmail, prevEmail) => {
     if (nextEmail === prevEmail) return
     cancelPendingEditingPlanClear()
     deletingPlanId.value = null
+    togglingIds.value = new Set()
+    expandedTaskPlanIds.value = new Set()
+    updatingTaskKeys.value = new Set()
+    planTaskQueues.clear()
+    reschedulingIds.clear()
     dialog.destroyAll()
     drawerVisible.value = false
     groupManagerVisible.value = false
@@ -479,7 +604,14 @@ watch(
     previewImages.value = []
     previewIndex.value = 0
     groupPrefs.value = readGroupViewPreferences(nextEmail)
-    clearFilters()
+    if (!nextEmail) {
+      if (prevEmail) {
+        clearWorkspaceFilterState(prevEmail)
+      }
+      applyFilterState(DEFAULT_WORKSPACE_FILTER_STATE)
+    } else {
+      applyFilterState(readWorkspaceFilterState(nextEmail))
+    }
     refreshUrgencyNow()
   },
 )
@@ -505,9 +637,72 @@ function openEditDrawer(plan: PersonalWorkspacePlan): void {
   drawerVisible.value = true
 }
 
-function handleDrawerSaved(_plan: PersonalPlan, mode: 'create' | 'edit'): void {
+function handleDrawerSaved(): void {
   refreshUrgencyNow()
-  message.success(mode === 'create' ? '计划已创建' : '计划已更新')
+}
+
+//整行点击打开计划编辑抽屉（忙碌态时忽略，避免并发冲突）
+function handleRowClick(plan: PersonalWorkspacePlan): void {
+  if (
+    togglingIds.value.has(plan.id) ||
+    deletingPlanId.value === plan.id ||
+    hasBusyTasksForPlan(plan.id)
+  ) {
+    return
+  }
+  openEditDrawer(plan)
+}
+
+//行内子任务即时切换状态：按 plan.id 串行排队并基于最新快照构造 nextTasks，防止连点两个子任务互相覆盖
+function handleInlineTaskStatusChange(
+  plan: PersonalWorkspacePlan,
+  taskId: string,
+  nextStatus: PlanTaskStatus,
+): Promise<void> {
+  if (plan.source !== 'personal') return Promise.resolve()
+  if (togglingIds.value.has(plan.id) || deletingPlanId.value === plan.id) return Promise.resolve()
+
+  const taskKey = `${plan.id}:${taskId}`
+  if (updatingTaskKeys.value.has(taskKey)) return Promise.resolve()
+
+  const emailSnapshot = authStore.currentEmail
+  const nextBusy = new Set(updatingTaskKeys.value)
+  nextBusy.add(taskKey)
+  updatingTaskKeys.value = nextBusy
+
+  const previous = planTaskQueues.get(plan.id) ?? Promise.resolve()
+  const run = async (): Promise<void> => {
+    try {
+      if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+      const latestPlan = todoStore.plans.find((item) => item.id === plan.id)
+      const currentTasks = latestPlan?.tasks ?? plan.tasks ?? []
+      if (!currentTasks.some((task) => task.id === taskId)) return
+
+      const nextTasks = currentTasks.map((task) =>
+        task.id === taskId ? { ...task, status: nextStatus } : task,
+      )
+      await todoStore.update(plan.id, { tasks: nextTasks })
+      if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+      refreshUrgencyNow()
+    } catch (error: unknown) {
+      if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
+      message.error(
+        error instanceof PlanRepositoryError ? error.message : '更新子任务状态失败，请稍后重试',
+      )
+    } finally {
+      const cleaned = new Set(updatingTaskKeys.value)
+      cleaned.delete(taskKey)
+      updatingTaskKeys.value = cleaned
+    }
+  }
+
+  const chained = previous.then(run, run).finally(() => {
+    if (planTaskQueues.get(plan.id) === chained) {
+      planTaskQueues.delete(plan.id)
+    }
+  })
+  planTaskQueues.set(plan.id, chained)
+  return chained
 }
 
 const reschedulingIds = new Set<string>()
@@ -522,15 +717,17 @@ async function handleGanttReschedule(payload: {
     return
   }
   if (reschedulingIds.has(payload.plan.id)) return
+  const emailSnapshot = authStore.currentEmail
   reschedulingIds.add(payload.plan.id)
   try {
     await todoStore.update(payload.plan.id, {
       startAt: payload.startAt,
       endAt: payload.endAt,
     })
+    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
     refreshUrgencyNow()
-    message.success('计划时间已更新')
   } catch (error: unknown) {
+    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
     message.error(
       error instanceof PlanRepositoryError ? error.message : '更新计划时间失败，请稍后重试',
     )
@@ -547,6 +744,14 @@ function handleProjectPlanUpdate(): void {
   message.info('项目计划状态与进度同步将在接入后端项目接口后生效')
 }
 
+function handleOpenProjectIssue(payload: {
+  issueId: string
+  projectId: string
+  subProjectId: string
+}): void {
+  message.info(`来源 Issue（#${payload.issueId}）详情页将在项目模块接入后开放`)
+}
+
 //构造复选框无障碍读屏文案
 function checkboxAriaLabel(plan: PersonalWorkspacePlan): string {
   return plan.status === 'completed' ? `取消完成：${plan.title}` : `标记完成：${plan.title}`
@@ -558,17 +763,19 @@ async function handleToggleComplete(plan: PersonalWorkspacePlan, checked: boolea
     message.info('请打开项目计划详情更新状态与进度')
     return
   }
-  if (togglingIds.value.has(plan.id)) return
+  if (togglingIds.value.has(plan.id) || hasBusyTasksForPlan(plan.id)) return
 
+  const emailSnapshot = authStore.currentEmail
   const next = new Set(togglingIds.value)
   next.add(plan.id)
   togglingIds.value = next
 
   try {
     await todoStore.toggleComplete(plan, checked)
+    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
     refreshUrgencyNow()
-    message.success(checked ? '已标记为完成' : '已恢复为未开始')
   } catch (error: unknown) {
+    if (isUnmounted || authStore.currentEmail !== emailSnapshot) return
     message.error(
       error instanceof PlanRepositoryError ? error.message : '更新计划状态失败，请稍后重试',
     )
@@ -583,7 +790,13 @@ async function handleToggleComplete(plan: PersonalWorkspacePlan, checked: boolea
 //打开二次确认弹窗并在确认后硬删除目标计划
 function requestDelete(plan: PersonalWorkspacePlan): void {
   if (plan.source !== 'personal') return
-  if (deletingPlanId.value !== null || togglingIds.value.has(plan.id)) return
+  if (
+    deletingPlanId.value !== null ||
+    togglingIds.value.has(plan.id) ||
+    hasBusyTasksForPlan(plan.id)
+  ) {
+    return
+  }
   deletingPlanId.value = plan.id
 
   const releaseDeleteGuard = (): void => {
@@ -601,7 +814,7 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
         h(
           'p',
           { class: 'ui-type-support m-0 text-on-dark/72' },
-          '一期为硬删除，删除后该计划将从本机存储中移除且无法恢复。',
+          '删除后无法恢复。',
         ),
       ]),
     negativeText: '取消',
@@ -617,17 +830,18 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
       releaseDeleteGuard()
     },
     onPositiveClick: async () => {
+      const emailSnapshot = authStore.currentEmail
       try {
         await todoStore.remove(plan.id)
+        if (isUnmounted || authStore.currentEmail !== emailSnapshot) return true
         if (editingPlan.value?.id === plan.id) {
           drawerVisible.value = false
-          editingPlan.value = null
         }
         refreshUrgencyNow()
         releaseDeleteGuard()
-        message.success('计划已删除')
         return true
       } catch (error: unknown) {
+        if (isUnmounted || authStore.currentEmail !== emailSnapshot) return false
         message.error(
           error instanceof PlanRepositoryError ? error.message : '删除计划失败，请稍后重试',
         )
@@ -642,11 +856,7 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
 <template>
   <AppPage eyebrow="PHOTSTATT / PERSONAL PLANS" title="我的计划">
     <template #description>
-      当前账号：{{ currentUserName }}
-      <template v-if="authStore.currentEmail && authStore.displayName">
-        （{{ authStore.currentEmail }}）
-      </template>
-      · 数据按邮箱隔离保存于本机浏览器。系统管理员可查看你的个人计划。
+      系统管理员可查看你的个人计划。
     </template>
 
     <template #actions>
@@ -654,7 +864,6 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
         管理计划组
       </UiButton>
       <UiButton
-        v-if="workspacePlans.length > 0 || viewMode !== 'list'"
         attr-type="button"
         type="primary"
         @click="openCreateDrawer()"
@@ -664,15 +873,15 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
     </template>
 
       <section class="grid grid-cols-3 gap-3 max-[640px]:grid-cols-1" aria-label="计划统计">
-        <div class="rounded-ui border border-line bg-panel p-4">
+        <UiCard size="small" variant="subtle">
           <UiStatistic label="全部计划" :value="workspaceSummary.totalCount" size="small" />
-        </div>
-        <div class="rounded-ui border border-line bg-panel p-4">
+        </UiCard>
+        <UiCard size="small" variant="subtle">
           <UiStatistic label="待处理" :value="workspaceSummary.pendingCount" size="small" />
-        </div>
-        <div class="rounded-ui border border-line bg-panel p-4">
+        </UiCard>
+        <UiCard size="small" variant="subtle">
           <UiStatistic label="已完成" :value="workspaceSummary.completedCount" size="small" />
-        </div>
+        </UiCard>
       </section>
 
       <UiCard title="个人计划清单" :variant="listCardVariant" :popout="isSearchEmpty">
@@ -821,7 +1030,21 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
           </div>
         </div>
 
-        <UiSpin :show="todoStore.loading" description="正在加载个人计划...">
+        <div
+          v-if="todoStore.loading && workspacePlans.length === 0"
+          class="flex flex-col divide-y divide-line-soft"
+          aria-busy="true"
+          aria-label="正在加载个人计划"
+        >
+          <div v-for="n in 3" :key="n" class="flex items-start gap-4 py-4 first:pt-0 last:pb-0">
+            <div class="mt-1 size-4 flex-none rounded-[2px] bg-subtle" />
+            <div class="min-w-0 flex-1">
+              <UiSkeleton :rows="2" animated />
+            </div>
+          </div>
+        </div>
+
+        <UiSpin v-else :show="todoStore.loading" description="正在加载个人计划...">
           <div v-if="!todoStore.loading && todoStore.loadError" class="flex flex-col gap-3 py-2">
             <UiAlert type="error" title="个人计划加载失败" :description="todoStore.loadError" />
             <div>
@@ -909,20 +1132,26 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
 
               <ul
                 v-if="!section.bucket || !collapsedGroupIds.has(section.bucket.id)"
-                class="m-0 flex list-none flex-col p-0"
+                class="m-0 flex list-none flex-col gap-2.5 p-0"
               >
                 <li
                   v-for="row in section.rows"
                   :key="row.plan.id"
-                  class="todo-item grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-4 border-b border-line-soft py-4 first:pt-0 last:border-b-0 last:pb-0 max-[640px]:grid-cols-[auto_minmax(0,1fr)]"
-                  :class="{
-                    'todo-item--overdue border-l-4 border-l-danger pl-3':
-                      row.urgency === 'overdue',
-                    'todo-item--deadline border-l-4 border-l-warning pl-3':
-                      row.urgency === 'deadline_soon',
-                  }"
+                  class="todo-item grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-4 rounded-ui border border-line-soft border-l-4 bg-paper/60 px-4 py-3.5 transition-[background-color,border-color] duration-120 hover:border-accent/60 hover:bg-hover/60 max-[640px]:grid-cols-[auto_minmax(0,1fr)]"
+                  :class="
+                    row.urgency === 'overdue'
+                      ? 'todo-item--overdue border-l-danger!'
+                      : row.urgency === 'deadline_soon'
+                        ? 'todo-item--deadline border-l-warning!'
+                        : row.plan.status === 'completed'
+                          ? 'border-l-success/55!'
+                          : row.plan.status === 'cancelled'
+                            ? 'border-l-line-strong!'
+                            : 'border-l-accent/60!'
+                  "
+                  @click="handleRowClick(row.plan)"
                 >
-                  <div class="pt-1">
+                  <div class="pt-1" @click.stop>
                     <UiCheckbox
                       :checked="row.plan.status === 'completed'"
                       :disabled="
@@ -935,18 +1164,19 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
 
                   <div class="flex min-w-0 flex-col gap-1">
                     <div class="flex flex-wrap items-center gap-2">
-                      <UiText
-                        level="item"
-                        tag="p"
-                        :delete="row.plan.status === 'completed'"
-                        class="todo-item__title m-0 break-words"
+                      <button
+                        type="button"
+                        class="todo-item__title ui-type-item m-0 cursor-pointer border-0 bg-transparent p-0 text-left break-words transition-colors duration-120 hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                         :class="{
-                          'text-muted!':
-                            row.plan.status === 'completed' || row.plan.status === 'cancelled',
+                          'text-muted! line-through': row.plan.status === 'completed',
+                          'text-muted!': row.plan.status === 'cancelled',
+                          'text-ink!':
+                            row.plan.status !== 'completed' && row.plan.status !== 'cancelled',
                         }"
+                        @click.stop="handleRowClick(row.plan)"
                       >
                         {{ row.plan.title }}
-                      </UiText>
+                      </button>
                       <PlanSourceBadge
                         :source="row.plan.source"
                         :project-name="
@@ -956,12 +1186,20 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                           row.plan.source === 'project' ? row.plan.subProjectName : undefined
                         "
                       />
-                      <UiTag v-if="!section.bucket && row.groupLabel" size="small" type="default">
+                      <span
+                        v-if="!section.bucket && row.groupLabel"
+                        class="ui-type-meta text-muted!"
+                      >
                         {{ row.groupLabel }}
-                      </UiTag>
-                      <UiTag :type="PLAN_STATUS_TAG_TYPES[row.plan.status]" size="small">
-                        {{ PLAN_STATUS_LABELS[row.plan.status] }}
-                      </UiTag>
+                      </span>
+                      <span class="ui-type-meta inline-flex items-center gap-1.5 text-muted-strong!">
+                        <span
+                          class="size-1.5 rounded-full"
+                          :class="PLAN_STATUS_DOT_CLASSES[row.plan.status]"
+                          aria-hidden="true"
+                        />
+                        <span>{{ PLAN_STATUS_LABELS[row.plan.status] }}</span>
+                      </span>
                       <UiTag v-if="row.urgency === 'overdue'" type="error" size="small">
                         已逾期
                       </UiTag>
@@ -974,7 +1212,7 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                       </UiTag>
                     </div>
 
-                    <UiText level="meta" tag="p" class="m-0 text-muted!">
+                    <UiText level="meta" tag="p" class="m-0 text-muted! tabular-nums">
                       {{ row.formattedRange }}
                     </UiText>
 
@@ -989,19 +1227,69 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                           :show-indicator="false"
                         />
                       </div>
-                      <UiText level="meta" tag="span" class="text-muted!">
-                        进度 {{ row.progress }}%
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <UiText level="meta" tag="span" class="text-muted! tabular-nums">
+                          进度 {{ row.progress }}%
+                        </UiText>
                         <template v-if="row.taskStats.total > 0">
-                          · 任务 {{ row.taskStats.completed }}/{{ row.taskStats.total }}
+                          <span class="ui-type-meta text-muted!" aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            class="todo-item__task-toggle ui-type-meta inline-flex cursor-pointer items-center gap-1 rounded-tag border border-transparent bg-transparent px-1 py-0.5 text-muted-strong tabular-nums transition-colors duration-120 hover:border-line hover:bg-hover hover:text-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+                            :aria-expanded="expandedTaskPlanIds.has(row.plan.id)"
+                            :aria-label="
+                              expandedTaskPlanIds.has(row.plan.id)
+                                ? `收起子任务：${row.plan.title}`
+                                : `展开子任务：${row.plan.title}`
+                            "
+                            @click.stop="toggleExpandTasks(row.plan.id)"
+                          >
+                            <span>任务 {{ row.taskStats.completed }}/{{ row.taskStats.total }}</span>
+                            <svg
+                              class="size-3 flex-none transition-transform duration-150"
+                              :class="{ 'rotate-180': expandedTaskPlanIds.has(row.plan.id) }"
+                              viewBox="0 0 16 16"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="1.75"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M4 6L8 10L12 6"
+                                stroke-linecap="square"
+                                stroke-linejoin="miter"
+                              />
+                            </svg>
+                          </button>
                         </template>
-                        <template v-if="row.progressManualOverride"> · 手动</template>
-                      </UiText>
+                        <UiText
+                          v-if="row.progressManualOverride"
+                          level="meta"
+                          tag="span"
+                          class="text-muted!"
+                        >
+                          · 手动
+                        </UiText>
+                      </div>
                     </div>
+
+                    <PlanInlineTaskList
+                      v-if="row.taskStats.total > 0 && expandedTaskPlanIds.has(row.plan.id)"
+                      :tasks="row.plan.tasks ?? []"
+                      :readonly="row.plan.source !== 'personal'"
+                      :busy-task-ids="getBusyTaskIds(row.plan.id)"
+                      @change-status="
+                        (taskId, nextStatus) =>
+                          handleInlineTaskStatusChange(row.plan, taskId, nextStatus)
+                      "
+                      @open-drawer="openEditDrawer(row.plan)"
+                    />
 
                     <div
                       v-if="row.tags.length > 0"
                       class="todo-item__tags mt-1 flex flex-wrap items-center gap-2"
                       aria-label="自定义标签"
+                      @click.stop
                     >
                       <PlanTagBadge
                         v-for="tag in row.tags"
@@ -1033,13 +1321,14 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                       v-if="row.plan.images.length > 0"
                       class="mt-2 mb-0 flex list-none flex-wrap gap-2 p-0"
                       aria-label="计划图片附件"
+                      @click.stop
                     >
                       <li v-for="(image, imgIndex) in row.plan.images" :key="image.id">
                         <button
                           type="button"
                           class="todo-item__thumb-btn block size-15 cursor-zoom-in overflow-hidden rounded-ui border border-line-strong bg-subtle p-0 transition-[border-color,transform] duration-120 hover:-translate-y-px hover:border-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           :aria-label="`查看大图：${image.name}`"
-                          @click="openImagePreview(row.plan.images, imgIndex)"
+                          @click.stop="openImagePreview(row.plan.images, imgIndex)"
                         >
                           <img
                             class="block size-full object-cover"
@@ -1053,17 +1342,9 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                   </div>
 
                   <div
-                    class="flex flex-wrap items-center gap-2 max-[640px]:col-start-2 max-[640px]:mt-2"
+                    class="flex flex-wrap items-center gap-2 pr-1 max-[640px]:col-start-2 max-[640px]:mt-2"
+                    @click.stop
                   >
-                    <UiButton
-                      attr-type="button"
-                      size="small"
-                      secondary
-                      :disabled="togglingIds.has(row.plan.id) || deletingPlanId === row.plan.id"
-                      @click="openEditDrawer(row.plan)"
-                    >
-                      {{ row.plan.source === 'project' ? '详情' : '编辑' }}
-                    </UiButton>
                     <UiButton
                       v-if="row.plan.source === 'personal'"
                       attr-type="button"
@@ -1071,10 +1352,21 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
                       type="error"
                       tertiary
                       :disabled="togglingIds.has(row.plan.id) || deletingPlanId === row.plan.id"
-                      @click="requestDelete(row.plan)"
+                      @click.stop="requestDelete(row.plan)"
                     >
                       删除
                     </UiButton>
+                    <svg
+                      v-else
+                      class="size-4 flex-none text-muted"
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.6"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 3.5L10.5 8L6 12.5" stroke-linecap="square" stroke-linejoin="miter" />
+                    </svg>
                   </div>
                 </li>
               </ul>
@@ -1087,8 +1379,11 @@ function requestDelete(plan: PersonalWorkspacePlan): void {
         v-model:show="drawerVisible"
         :plan="editingPlan"
         :initial-draft="initialDraft"
+        :current-user-email="authStore.currentEmail"
+        :is-system-admin="authStore.isAdmin"
         @saved="handleDrawerSaved"
         @update-project-plan="handleProjectPlanUpdate"
+        @open-issue="handleOpenProjectIssue"
       />
 
       <PlanGroupManager v-model:show="groupManagerVisible" />

@@ -64,4 +64,26 @@ describe('plan-urgency', () => {
     expect(resolveUrgencyCardVariant('deadline_soon')).toBe('deadline')
     expect(resolveUrgencyCardVariant('overdue')).toBe('overdue')
   })
+
+  it('ignores archived project plans when computing urgency and counts', () => {
+    const archivedOverdue = {
+      status: 'not_started' as const,
+      endAt: BASE_NOW - 3600_000,
+      source: 'project' as const,
+      projectArchived: true,
+    }
+    const activeDeadlineSoon = {
+      status: 'in_progress' as const,
+      endAt: BASE_NOW + 3600_000,
+      source: 'project' as const,
+      projectArchived: false,
+    }
+
+    expect(getPlanUrgency(archivedOverdue, BASE_NOW)).toBe('normal')
+    expect(getHighestPlanUrgency([archivedOverdue], BASE_NOW)).toBe('normal')
+    expect(countUrgentPlans([archivedOverdue, activeDeadlineSoon], BASE_NOW)).toEqual({
+      overdueCount: 0,
+      deadlineSoonCount: 1,
+    })
+  })
 })

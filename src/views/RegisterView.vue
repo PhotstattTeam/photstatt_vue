@@ -95,7 +95,7 @@ watch(
 
 //消费一次性 ticket 并提交注册
 async function submitRegistration(email: string): Promise<void> {
-  if (isBusy.value) return
+  if (isUnmounted || isBusy.value) return
   submitting.value = true
 
   try {
@@ -115,7 +115,6 @@ async function submitRegistration(email: string): Promise<void> {
         password: form.password,
       })
       if (isUnmounted) return
-      message.success('注册成功')
       const target = resolveSafeRedirect(route.query.redirect)
       await router.replace(target)
     } catch (error: unknown) {
@@ -149,6 +148,7 @@ async function handleSubmit(): Promise<void> {
     } catch {
       return
     }
+    if (isUnmounted) return
 
     email = normalizedEmail.value
     if (!captcha.hasValidTicket(email)) {
@@ -161,6 +161,7 @@ async function handleSubmit(): Promise<void> {
     submitting.value = false
   }
 
+  if (isUnmounted) return
   if (shouldSubmitNow) {
     await submitRegistration(email)
   }
@@ -174,13 +175,6 @@ async function handleSubmit(): Promise<void> {
     description="注册后会自动登录，并为该邮箱开辟独立的个人 Todo 空间。"
   >
         <UiAlert
-          class="mt-5"
-          type="warning"
-          title="本地演示存储说明"
-          description="这是本地演示账号，数据仅保存在当前浏览器，不会发起网络请求；清除站点数据会导致账号与计划丢失。"
-        />
-
-        <UiAlert
           v-if="submitError"
           class="mt-4"
           type="error"
@@ -190,6 +184,8 @@ async function handleSubmit(): Promise<void> {
 
         <UiForm
           ref="formRef"
+          class="mt-5"
+          novalidate
           :model="form"
           :rules="rules"
           label-placement="top"
@@ -224,7 +220,7 @@ async function handleSubmit(): Promise<void> {
               v-model="form.password"
               type="password"
               show-password-on="click"
-              placeholder="请输入 8–72 字节密码"
+              placeholder="8–72 字节（约 8–72 个英文字符）"
               :input-props="{ autocomplete: 'new-password' }"
               @update:model-value="submitError = ''"
             />
@@ -247,6 +243,10 @@ async function handleSubmit(): Promise<void> {
             </UiButton>
           </div>
         </UiForm>
+
+        <UiText level="meta" tag="p" class="mt-4 mb-0 text-center text-muted!">
+          本地演示账号仅保存在当前浏览器，清除站点数据后会丢失。
+        </UiText>
 
         <template #footer>
           <UiText level="support" tag="span">已有本地账号？</UiText>

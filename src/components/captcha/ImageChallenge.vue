@@ -187,7 +187,7 @@ function handleReset(): void {
               v-if="!failedTileIds.has(tile.id)"
               class="image-challenge__image block size-full object-cover"
               :src="tile.src"
-              :alt="tile.alt"
+              alt=""
               draggable="false"
               @error="handleTileImageError(tile.id)"
             />
@@ -215,7 +215,7 @@ function handleReset(): void {
         </div>
 
         <div
-          v-else
+          v-else-if="isLoading"
           class="mx-auto grid w-[min(36rem,60vh,100%)] grid-cols-3 gap-3"
           aria-hidden="true"
         >

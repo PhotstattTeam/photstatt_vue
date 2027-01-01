@@ -3,12 +3,21 @@
 
 import { describe, expect, it } from 'vitest'
 
-import type { PersonalPlan, PlanStatus } from '@/types/TodoConstant'
+import type {
+  AssignedProjectPlan,
+  PersonalPlan,
+  PlanGroup,
+  PlanStatus,
+} from '@/types/TodoConstant'
 import {
+  formatPlanProgressSummary,
   getPendingPlans,
+  getPlanGroupInsights,
   getPlanInsights,
+  getPlanSourceInsights,
   getPlanStatusInsights,
   getPlanSummary,
+  getPlanTaskInsights,
   getPlanTimeInsights,
   getTimelinePlans,
   isPlanOverdue,
@@ -262,5 +271,137 @@ describe('plan-insights', () => {
       'today-active',
       'tomorrow-active',
     ])
+
+    //超过 8 条逾期计划时仍保留今日进行中计划在近期日程时间轴内
+    const manyOverdueAndToday: PersonalPlan[] = [
+      ...Array.from({ length: 9 }, (_, i) =>
+        makePlan({
+          id: `ov-${i + 1}`,
+          status: 'not_started',
+          startAt: localTime(2026, 6, i + 1, 9, 0),
+          endAt: localTime(2026, 6, i + 1, 10, 0),
+        }),
+      ),
+      makePlan({
+        id: 'today-running',
+        status: 'in_progress',
+        startAt: localTime(2026, 6, 15, 14, 0),
+        endAt: localTime(2026, 6, 15, 15, 0),
+      }),
+    ]
+    const timelineIds = getTimelinePlans(manyOverdueAndToday, now, 8).map((item) => item.plan.id)
+    expect(timelineIds).toHaveLength(8)
+    expect(timelineIds).toContain('today-running')
+  })
+
+  it('computes task, group, and source insights while excluding archived project plans', () => {
+    const groups: PlanGroup[] = [
+      { id: 'g-work', name: '工作日常', order: 0, createdAt: 1, updatedAt: 1 },
+      { id: 'g-empty', name: '预留分组', order: 1, createdAt: 2, updatedAt: 2 },
+    ]
+    const pWork = makePlan({
+      id: 'p-work',
+      status: 'in_progress',
+      groupId: 'g-work',
+      startAt: localTime(2026, 6, 15, 9, 0),
+      endAt: localTime(2026, 6, 15, 11, 0),
+      tasks: [
+        { id: 't1', title: '子任务 1', status: 'completed', order: 0, dueAt: null },
+        { id: 't2', title: '子任务 2', status: 'in_progress', order: 1, dueAt: null },
+      ],
+    })
+    const pUngrouped = makePlan({
+      id: 'p-ungrouped',
+      status: 'completed',
+      groupId: null,
+      progress: 80,
+      progressManualOverride: true,
+      tasks: [
+        { id: 't3', title: '子任务 3', status: 'todo', order: 0, dueAt: null },
+      ],
+    })
+    const projectPlan: AssignedProjectPlan = {
+      id: 'proj-active',
+      title: '项目接口联调',
+      note: '',
+      startAt: localTime(2026, 6, 15, 15, 0),
+      endAt: localTime(2026, 6, 15, 17, 0),
+      status: 'completed',
+      tags: [],
+      images: [],
+      source: 'project',
+      projectId: 'p1',
+      projectName: 'ConsiliumOus',
+      subProjectId: 's1',
+      subProjectName: '后端',
+      projectArchived: false,
+      progress: 100,
+      progressManualOverride: false,
+      tasks: [],
+      createdAt: 10,
+      updatedAt: 10,
+    }
+    const archivedProjectPlan: AssignedProjectPlan = {
+      ...projectPlan,
+      id: 'proj-archived',
+      projectId: 'p-old',
+      projectName: '已归档项目',
+      projectArchived: true,
+      status: 'not_started',
+      progress: 0,
+    }
+
+    const all = [pWork, pUngrouped, projectPlan, archivedProjectPlan]
+
+    expect(getPlanSummary(all)).toEqual({
+      totalCount: 3,
+      pendingCount: 1,
+      completedCount: 2,
+      cancelledCount: 0,
+      completionRate: 67,
+    })
+
+    expect(getPlanTaskInsights(all)).toEqual({
+      plansWithTasksCount: 2,
+      totalTasks: 3,
+      todoTasks: 1,
+      inProgressTasks: 1,
+      completedTasks: 1,
+      taskCompletionRate: 33,
+      averagePlanProgress: 77,
+      manualOverrideCount: 1,
+    })
+
+    const groupStats = getPlanGroupInsights(all, groups, now)
+    expect(groupStats.map((g) => [g.kind, g.label, g.totalCount, g.overdueCount, g.completionRate])).toEqual([
+      ['personal', '工作日常', 1, 1, 0],
+      ['personal', '预留分组', 0, 0, 0],
+      ['ungrouped', '未分组', 1, 0, 100],
+      ['project', 'ConsiliumOus / 后端', 1, 0, 100],
+    ])
+
+    expect(getPlanSourceInsights(all)).toEqual([
+      {
+        source: 'personal',
+        label: '个人自建',
+        count: 2,
+        completedCount: 1,
+        pendingCount: 1,
+        percentage: 67,
+        completionRate: 50,
+      },
+      {
+        source: 'project',
+        label: '项目分配',
+        count: 1,
+        completedCount: 1,
+        pendingCount: 0,
+        percentage: 33,
+        completionRate: 100,
+      },
+    ])
+
+    expect(formatPlanProgressSummary(pWork)).toBe('进度 50% · 任务 1/2')
+    expect(formatPlanProgressSummary(pUngrouped)).toBe('进度 80% · 任务 0/1 · 手动')
   })
 })

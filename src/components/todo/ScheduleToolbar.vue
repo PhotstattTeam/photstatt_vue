@@ -33,7 +33,12 @@ const emit = defineEmits<{
 
     <div class="flex flex-wrap items-center gap-3">
       <slot name="extra" />
-      <UiRadioGroup :value="mode" size="small" @update:value="emit('update:mode', $event)">
+      <UiRadioGroup
+        :value="mode"
+        size="small"
+        aria-label="日程视图周期"
+        @update:value="emit('update:mode', $event)"
+      >
         <UiRadioButton value="month">{{ modeLabels.month }}</UiRadioButton>
         <UiRadioButton value="week">{{ modeLabels.week }}</UiRadioButton>
         <UiRadioButton value="day">{{ modeLabels.day }}</UiRadioButton>

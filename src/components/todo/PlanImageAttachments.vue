@@ -18,9 +18,11 @@ const props = withDefaults(
     modelValue: readonly PlanImage[]
     active: boolean
     disabled?: boolean
+    readonly?: boolean
   }>(),
   {
     disabled: false,
+    readonly: false,
   },
 )
 
@@ -74,6 +76,12 @@ function reset(): void {
   }
 }
 
+watch(isImageAtLimit, (atLimit) => {
+  if (atLimit) {
+    showImageUrlInput.value = false
+  }
+})
+
 watch(
   () => props.active,
   (isActive) => {
@@ -89,13 +97,13 @@ onBeforeUnmount(() => {
 })
 
 function triggerImageFileDialog(): void {
-  if (props.disabled || processing.value || isImageAtLimit.value) return
+  if (props.readonly || props.disabled || processing.value || isImageAtLimit.value) return
   imageFeedback.value = ''
   fileInputRef.value?.click()
 }
 
 async function handleImageFiles(fileList: FileList | File[]): Promise<void> {
-  if (props.disabled || processing.value) return
+  if (props.readonly || props.disabled || processing.value) return
   const files = Array.from(fileList)
   if (files.length === 0) return
 
@@ -170,12 +178,17 @@ function isFileDrag(event: DragEvent): boolean {
 }
 
 function handleImageDragOver(event: DragEvent): void {
-  if (!isFileDrag(event)) return
+  if (props.readonly || !isFileDrag(event)) return
   event.preventDefault()
 
   const transfer = event.dataTransfer
-  if (props.disabled || processing.value || isImageAtLimit.value) {
+  if (props.disabled || processing.value) {
     if (transfer) transfer.dropEffect = 'none'
+    dragging.value = false
+    return
+  }
+  if (isImageAtLimit.value) {
+    if (transfer) transfer.dropEffect = 'copy'
     dragging.value = false
     return
   }
@@ -196,18 +209,21 @@ function handleImageDragLeave(event: DragEvent): void {
 }
 
 function handleImageDrop(event: DragEvent): void {
-  if (!isFileDrag(event)) return
+  if (props.readonly || !isFileDrag(event)) return
   event.preventDefault()
   dragging.value = false
-  if (props.disabled || processing.value || isImageAtLimit.value) return
+  if (props.disabled || processing.value) return
   if (event.dataTransfer?.files?.length) {
     void handleImageFiles(event.dataTransfer.files)
   }
 }
 
-//剪贴板包含纯文本时保持默认粘贴，仅拦截并提取图片文件
+//剪贴板包含纯文本或事件来自外链输入框时保持默认粘贴，仅拦截纯图片粘贴
 function handleDescriptionPaste(event: ClipboardEvent): void {
-  if (props.disabled || processing.value || isImageAtLimit.value) return
+  if (props.readonly || props.disabled || processing.value) return
+  if (event.target instanceof HTMLInputElement) return
+  const plainText = event.clipboardData?.getData('text/plain') ?? ''
+  if (plainText.trim().length > 0) return
   const items = event.clipboardData?.items
   if (!items?.length) return
 
@@ -224,8 +240,15 @@ function handleDescriptionPaste(event: ClipboardEvent): void {
   }
 }
 
+function toggleImageUrlInput(): void {
+  showImageUrlInput.value = !showImageUrlInput.value
+  if (!showImageUrlInput.value) {
+    imageFeedback.value = ''
+  }
+}
+
 function handleAddImageUrl(): void {
-  if (props.disabled || processing.value) return
+  if (props.readonly || props.disabled || processing.value) return
   imageFeedback.value = ''
   emit('interact')
 
@@ -248,13 +271,20 @@ function handleAddImageUrl(): void {
   }
 }
 
+//拦截中文输入法组合态回车，避免确认候选词时误添加图片链接
+function handleImageUrlEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  handleAddImageUrl()
+}
+
 function openPreview(index: number): void {
   previewIndex.value = index
   previewVisible.value = true
 }
 
 function handleRemoveImage(id: string): void {
-  if (props.disabled || processing.value) return
+  if (props.readonly || props.disabled || processing.value) return
   imageFeedback.value = ''
   emit('interact')
   previewVisible.value = false
@@ -276,7 +306,7 @@ defineExpose({
 <template>
   <div
     class="desc-editor flex w-full flex-col rounded-ui border transition-[border-color,background-color] duration-120"
-    :class="dragging ? 'border-accent bg-accent/12' : 'border-on-dark/20 bg-on-dark/4'"
+    :class="!readonly && dragging ? 'border-accent bg-accent/12' : 'border-on-dark/20 bg-on-dark/4'"
     @dragover="handleImageDragOver"
     @dragleave="handleImageDragLeave"
     @drop="handleImageDrop"
@@ -285,6 +315,7 @@ defineExpose({
     <slot />
 
     <input
+      v-if="!readonly"
       ref="fileInputRef"
       type="file"
       class="hidden"
@@ -298,6 +329,7 @@ defineExpose({
     />
 
     <div
+      v-if="!readonly"
       class="flex items-center justify-between gap-2 bg-ink-solid/40 px-2 py-[0.35rem]"
       :class="{ 'border-t border-on-dark/14': Boolean($slots.default) }"
     >
@@ -345,7 +377,7 @@ defineExpose({
           aria-label="粘贴图片链接"
           :aria-pressed="showImageUrlInput"
           title="粘贴图片链接"
-          @click="showImageUrlInput = !showImageUrlInput"
+          @click="toggleImageUrlInput"
         >
           <svg class="size-4" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path
@@ -366,7 +398,7 @@ defineExpose({
     </div>
 
     <div
-      v-if="showImageUrlInput && !isImageAtLimit"
+      v-if="!readonly && showImageUrlInput && !isImageAtLimit"
       class="flex items-center gap-2 border-t border-on-dark/12 p-2"
     >
       <div class="min-w-0 flex-auto">
@@ -378,7 +410,7 @@ defineExpose({
           placeholder="输入 https:// 开头的图片地址"
           :input-props="{ 'aria-label': '图片外链地址' }"
           @update:model-value="imageFeedback = ''"
-          @keydown.enter.prevent="handleAddImageUrl"
+          @keydown.enter="handleImageUrlEnter"
         />
       </div>
       <UiButton
@@ -394,7 +426,7 @@ defineExpose({
 
     <p
       v-if="imageFeedback"
-      class="m-0 px-2 pt-2 text-[var(--ui-font-size-xs)] leading-[1.4] text-danger"
+      class="m-0 px-2 pt-2 text-[length:var(--ui-font-size-xs)] leading-[1.4] text-danger"
       role="alert"
     >
       {{ imageFeedback }}
@@ -402,7 +434,8 @@ defineExpose({
 
     <ul
       v-if="modelValue.length > 0"
-      class="m-0 grid list-none grid-cols-4 gap-2 border-t border-on-dark/12 p-2 max-[480px]:grid-cols-2"
+      class="m-0 grid list-none grid-cols-4 gap-2 p-2 max-[480px]:grid-cols-2"
+      :class="{ 'border-t border-on-dark/12': !readonly || Boolean($slots.default) }"
       aria-label="已添加图片附件"
     >
       <li
@@ -424,6 +457,7 @@ defineExpose({
           />
         </button>
         <button
+          v-if="!readonly"
           type="button"
           class="absolute top-0 right-0 inline-flex size-[1.4rem] cursor-pointer items-center justify-center rounded-ui border border-on-dark/25 bg-ink-solid/86 p-0 text-[0.9rem] leading-none text-on-dark hover:not-disabled:border-danger hover:not-disabled:bg-danger focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
           :disabled="disabled || processing"

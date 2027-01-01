@@ -16,7 +16,7 @@ withDefaults(
   {
     description: undefined,
     backTo: undefined,
-    backLabel: '← 返回个人计划',
+    backLabel: '返回个人计划',
   },
 )
 </script>

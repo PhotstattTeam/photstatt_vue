@@ -308,4 +308,31 @@ describe('markdown utils', () => {
     expect(sanitized).not.toContain('id="custom-hijack"')
     expect(sanitized).toContain('id="doc-heading-safe"')
   })
+
+  it('prevents ReDoS on unclosed link brackets, strips empty hrefs, and blocks forms/svg/style/non-blank targets', () => {
+    const start = performance.now()
+    const stripped = stripMarkdownForWordCount(`[a](${'x'.repeat(500)}`)
+    const elapsedMs = performance.now() - start
+    expect(stripped.length).toBeGreaterThan(0)
+    expect(elapsedMs).toBeLessThan(200)
+
+    const protocolRelativeRendered = renderMarkdown('[坏链](//evil.example.com/path)')
+    expect(protocolRelativeRendered).not.toContain('href=""')
+    expect(protocolRelativeRendered).not.toContain('evil.example.com')
+
+    const hardened = sanitizeDocHtml(
+      '<form action="https://evil.com"><input name="pw"><button>Go</button></form>' +
+        '<svg><circle r="10"></circle></svg>' +
+        '<div style="position:fixed;inset:0">overlay</div>' +
+        '<a href="https://example.com" target="other">link</a>' +
+        '<a href="">empty</a>',
+    )
+    expect(hardened).not.toContain('<form')
+    expect(hardened).not.toContain('<input')
+    expect(hardened).not.toContain('<button')
+    expect(hardened).not.toContain('<svg')
+    expect(hardened).not.toContain('style=')
+    expect(hardened).not.toContain('target="other"')
+    expect(hardened).not.toContain('href=""')
+  })
 })

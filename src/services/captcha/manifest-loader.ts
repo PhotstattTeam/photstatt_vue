@@ -31,6 +31,22 @@ export interface LoadCaptchaManifestOptions {
   signal?: AbortSignal
 }
 
+//剥离查询串与片段后检查路径是否包含 .. 目录穿越（含百分号编码形式）
+function hasPathTraversal(rawPath: string): boolean {
+  const pathOnly = rawPath.split(/[?#]/, 1)[0] ?? ''
+  if (!pathOnly) return true
+  if (pathOnly.split('/').some((segment) => segment === '..')) return true
+  try {
+    const decoded = decodeURIComponent(pathOnly)
+    if (decoded.includes('\\') || decoded.split('/').some((segment) => segment === '..')) {
+      return true
+    }
+  } catch {
+    return true
+  }
+  return false
+}
+
 //解析清单中的图片路径：严格校验协议白名单，支持外链、位图 data URL、站点根路径与相对 public/captcha/ 文件名
 export function resolveCaptchaAssetUrl(src: string, baseUrl?: string): string {
   const trimmed = src.trim()
@@ -48,17 +64,20 @@ export function resolveCaptchaAssetUrl(src: string, baseUrl?: string): string {
     return ''
   }
 
-  const base = normalizeBaseUrl(baseUrl)
-  if (trimmed.startsWith('/')) {
-    return isSafeRootRelativePath(trimmed) ? `${base}${trimmed.slice(1)}` : ''
-  }
-
-  if (trimmed.startsWith('\\') || trimmed.includes('\\')) {
+  //统一拦截一切反斜杠，防止在站内根路径分支被提前放行
+  if (trimmed.includes('\\')) {
     return ''
   }
 
+  const base = normalizeBaseUrl(baseUrl)
+  if (trimmed.startsWith('/')) {
+    if (!isSafeRootRelativePath(trimmed) || hasPathTraversal(trimmed)) return ''
+    if (base !== '/' && trimmed.startsWith(base)) return trimmed
+    return `${base}${trimmed.slice(1)}`
+  }
+
   const cleaned = trimmed.replace(/^\.\//, '')
-  if (!cleaned || cleaned.split('/').some((segment) => segment === '..')) {
+  if (!cleaned || hasPathTraversal(cleaned)) {
     return ''
   }
 

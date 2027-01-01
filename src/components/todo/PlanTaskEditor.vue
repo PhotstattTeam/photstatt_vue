@@ -1,9 +1,9 @@
 <script setup lang="ts">
-//计划任务编辑器：支持任务增删改、三态切换、排序与可选 5 分钟刻度截止时间
-//项目计划只读结构模式下仅开放任务状态更新，禁止改标题、增删或重排。
+//计划任务编辑器：支持任务增删改、三态切换、排序、可选负责人与 5 分钟刻度截止时间
+//项目计划只读结构模式下支持按任务负责人收口状态更新权限，禁止改标题、增删或重排。
 
 import { computed, ref } from 'vue'
-import { UiButton, UiIcon, UiInput, UiSelect, UiText, type UiSelectOption } from 'photstatt-ui'
+import { UiButton, UiIcon, UiInput, UiSelect, UiTag, UiText, type UiSelectOption } from 'photstatt-ui'
 import { UiDateTimePicker } from 'photstatt-ui/date-picker'
 import 'photstatt-ui/date-picker.css'
 
@@ -12,10 +12,11 @@ import {
   MAX_PLAN_TASK_TITLE_LENGTH,
   PLAN_TASK_STATUSES,
   PLAN_TASK_STATUS_LABELS,
+  type PlanMemberOption,
   type PlanTask,
   type PlanTaskStatus,
 } from '@/types/TodoConstant'
-import { countCodePoints } from '@/utils/account-rules'
+import { countCodePoints, normalizeEmail } from '@/utils/account-rules'
 import {
   countCompletedTasks,
   createPlanAssetId,
@@ -26,16 +27,25 @@ import { floorToFiveMinutes, formatPlanDateTime } from '@/utils/time'
 
 //定义时间刻度常量、组件入参与事件
 const MINUTE_STEP = 5
+const UNASSIGNED_TASK_VALUE = '__unassigned__'
 
 const props = withDefaults(
   defineProps<{
     modelValue: PlanTask[]
     disabled?: boolean
     readOnlyStructure?: boolean
+    showAssignee?: boolean
+    assigneeOptions?: readonly PlanMemberOption[]
+    currentUserEmail?: string
+    restrictStatusToOwnTasks?: boolean
   }>(),
   {
     disabled: false,
     readOnlyStructure: false,
+    showAssignee: false,
+    assigneeOptions: () => [],
+    currentUserEmail: '',
+    restrictStatusToOwnTasks: false,
   },
 )
 
@@ -56,6 +66,50 @@ const taskStatusOptions: UiSelectOption[] = PLAN_TASK_STATUSES.map((status) => (
 
 const stats = computed(() => countCompletedTasks(props.modelValue))
 const reachedMaxTasks = computed(() => props.modelValue.length >= MAX_PLAN_TASK_COUNT)
+const normalizedCurrentEmail = computed(() => normalizeEmail(props.currentUserEmail))
+
+//汇总任务负责人展示名映射与下拉选项（保留已绑定但不在候选列表中的邮箱）
+const assigneeNameMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const member of props.assigneeOptions) {
+    const email = normalizeEmail(member.email)
+    if (!email) continue
+    const label = member.displayName?.trim() ? `${member.displayName.trim()} (${email})` : email
+    map.set(email, label)
+  }
+  return map
+})
+
+function buildAssigneeSelectOptions(task: PlanTask): UiSelectOption[] {
+  const options: UiSelectOption[] = [{ label: '未指定负责人', value: UNASSIGNED_TASK_VALUE }]
+  const seen = new Set<string>()
+  for (const [email, label] of assigneeNameMap.value.entries()) {
+    seen.add(email)
+    options.push({ label, value: email })
+  }
+  const currentAssignee = task.assigneeEmail ? normalizeEmail(task.assigneeEmail) : ''
+  if (currentAssignee && !seen.has(currentAssignee)) {
+    options.push({ label: currentAssignee, value: currentAssignee })
+  }
+  return options
+}
+
+function isOwnTask(task: PlanTask): boolean {
+  if (!normalizedCurrentEmail.value || !task.assigneeEmail) return false
+  return normalizeEmail(task.assigneeEmail) === normalizedCurrentEmail.value
+}
+
+function canEditTaskStatus(task: PlanTask): boolean {
+  if (props.disabled) return false
+  if (!props.restrictStatusToOwnTasks) return true
+  return isOwnTask(task)
+}
+
+function formatTaskAssignee(task: PlanTask): string {
+  const email = task.assigneeEmail ? normalizeEmail(task.assigneeEmail) : ''
+  if (!email) return '未指定负责人'
+  return assigneeNameMap.value.get(email) ?? email
+}
 
 //重排任务连续索引与暴露抽屉关闭重置方法
 function reindex(tasks: readonly PlanTask[]): PlanTask[] {
@@ -106,6 +160,13 @@ function handleAddTask(): void {
   draftTitle.value = ''
 }
 
+//拦截中文输入法组合态回车，避免确认候选词时误提交任务
+function handleDraftTaskEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  handleAddTask()
+}
+
 //更新单条任务字段（状态、标题与 5 分钟刻度截止时间）
 function updateTask(id: string, patch: Partial<PlanTask>): void {
   if (props.disabled) return
@@ -116,7 +177,16 @@ function updateTask(id: string, patch: Partial<PlanTask>): void {
 
 function handleStatusChange(id: string, value: unknown): void {
   if (!isPlanTaskStatus(value)) return
+  const target = props.modelValue.find((task) => task.id === id)
+  if (!target || !canEditTaskStatus(target)) return
   updateTask(id, { status: value as PlanTaskStatus })
+}
+
+function handleAssigneeChange(id: string, value: unknown): void {
+  if (props.readOnlyStructure) return
+  const raw = typeof value === 'string' ? value.trim() : ''
+  const nextEmail = !raw || raw === UNASSIGNED_TASK_VALUE ? null : normalizeEmail(raw)
+  updateTask(id, { assigneeEmail: nextEmail })
 }
 
 function handleTitleInput(id: string, value: string): void {
@@ -183,7 +253,7 @@ function toggleDuePicker(id: string): void {
           placeholder="输入任务标题后按回车或点击添加"
           :input-props="{ 'aria-label': '新增计划任务标题' }"
           @update:model-value="draftError = ''"
-          @keydown.enter.prevent="handleAddTask"
+          @keydown.enter="handleDraftTaskEnter"
         />
       </div>
       <UiButton
@@ -222,7 +292,8 @@ function toggleDuePicker(id: string): void {
               size="small"
               :value="task.status"
               :options="taskStatusOptions"
-              :disabled="disabled"
+              :disabled="!canEditTaskStatus(task)"
+              :aria-label="`任务状态：${task.title}`"
               @update:value="(val) => handleStatusChange(task.id, val)"
             />
           </div>
@@ -255,9 +326,10 @@ function toggleDuePicker(id: string): void {
               tertiary
               :disabled="disabled"
               :aria-label="`设置任务截止时间：${task.title}`"
+              :aria-expanded="expandedDueTaskId === task.id"
               @click="toggleDuePicker(task.id)"
             >
-              {{ task.dueAt ? '改截止' : '截止' }}
+              {{ expandedDueTaskId === task.id ? '收起' : task.dueAt ? '改截止' : '截止' }}
             </UiButton>
             <UiButton
               attr-type="button"
@@ -299,7 +371,41 @@ function toggleDuePicker(id: string): void {
           </div>
         </div>
 
-        <div v-if="!readOnlyStructure && (expandedDueTaskId === task.id || task.dueAt !== null)" class="pl-1">
+        <div
+          v-if="showAssignee && !readOnlyStructure"
+          class="flex flex-wrap items-center gap-2 pl-1"
+        >
+          <UiText level="meta" tag="span" class="flex-none text-on-dark/70!">负责人</UiText>
+          <div class="min-w-[11rem] flex-1">
+            <UiSelect
+              size="small"
+              :value="task.assigneeEmail ? normalizeEmail(task.assigneeEmail) : UNASSIGNED_TASK_VALUE"
+              :options="buildAssigneeSelectOptions(task)"
+              :disabled="disabled"
+              :aria-label="`任务负责人：${task.title}`"
+              @update:value="(val) => handleAssigneeChange(task.id, val)"
+            />
+          </div>
+        </div>
+        <div
+          v-else-if="showAssignee && readOnlyStructure"
+          class="flex flex-wrap items-center gap-2 pl-1"
+        >
+          <UiText level="meta" tag="span" class="text-on-dark/70!">
+            负责人：{{ formatTaskAssignee(task) }}
+          </UiText>
+          <UiTag v-if="isOwnTask(task)" size="small" type="info">我</UiTag>
+          <UiText
+            v-else-if="restrictStatusToOwnTasks"
+            level="meta"
+            tag="span"
+            class="text-on-dark/55!"
+          >
+            仅负责人可改
+          </UiText>
+        </div>
+
+        <div v-if="!readOnlyStructure && expandedDueTaskId === task.id" class="pl-1">
           <UiDateTimePicker
             size="small"
             :model-value="task.dueAt"
@@ -312,7 +418,7 @@ function toggleDuePicker(id: string): void {
           />
         </div>
         <UiText
-          v-else-if="readOnlyStructure && task.dueAt !== null"
+          v-else-if="typeof task.dueAt === 'number' && Number.isFinite(task.dueAt)"
           level="meta"
           tag="span"
           class="pl-1 text-on-dark/70!"

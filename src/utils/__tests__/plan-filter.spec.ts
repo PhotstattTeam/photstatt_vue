@@ -11,15 +11,20 @@ import {
   type PlanStatus,
 } from '@/types/TodoConstant'
 import {
+  buildWorkspaceFilterStorageKey,
   buildWorkspaceGroupBuckets,
+  clearWorkspaceFilterState,
+  DEFAULT_WORKSPACE_FILTER_STATE,
   filterPlans,
   hasActivePlanFilter,
   isPlanActiveOnDate,
   matchesPlanKeyword,
   matchesPlanTag,
   readGroupViewPreferences,
+  readWorkspaceFilterState,
   resolveVirtualProjectGroupId,
   writeGroupViewPreferences,
+  writeWorkspaceFilterState,
 } from '../plan-filter'
 
 //构造本地时区时间戳辅助函数
@@ -281,5 +286,59 @@ describe('workspace group buckets & extended filters', () => {
       filterPlans(all, { groupId: UNGROUPED_PLAN_GROUP_ID }, validGroups).map((p) => p.id),
     ).toEqual(['p2'])
     expect(filterPlans(all, { status: 'completed' }, validGroups).map((p) => p.id)).toEqual(['p2'])
+  })
+
+  it('persists workspace filter state in sessionStorage per email and sanitizes invalid data', () => {
+    window.sessionStorage.clear()
+    const key = buildWorkspaceFilterStorageKey('Alice@Example.com')
+
+    writeWorkspaceFilterState('Alice@Example.com', {
+      keyword: '评审',
+      date: localTime(2026, 6, 15, 0, 0),
+      tag: '  重要不紧急 ',
+      groupId: '  g-daily  ',
+      source: 'project',
+      status: 'in_progress',
+    })
+
+    expect(readWorkspaceFilterState('alice@example.com')).toEqual({
+      keyword: '评审',
+      date: localTime(2026, 6, 15, 0, 0),
+      tag: '重要不紧急',
+      groupId: 'g-daily',
+      source: 'project',
+      status: 'in_progress',
+    })
+    expect(readWorkspaceFilterState('bob@example.com')).toEqual(DEFAULT_WORKSPACE_FILTER_STATE)
+
+    //写入全默认筛选条件时主动移除键
+    writeWorkspaceFilterState('alice@example.com', { ...DEFAULT_WORKSPACE_FILTER_STATE })
+    expect(window.sessionStorage.getItem(key)).toBeNull()
+
+    //损坏 JSON 与非法字段安全回退
+    window.sessionStorage.setItem(key, '{broken json')
+    expect(readWorkspaceFilterState('alice@example.com')).toEqual(DEFAULT_WORKSPACE_FILTER_STATE)
+
+    window.sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        version: 1,
+        keyword: 123,
+        date: 'bad',
+        tag: '   ',
+        groupId: '',
+        source: 'unknown',
+        status: 'invalid',
+      }),
+    )
+    expect(readWorkspaceFilterState('alice@example.com')).toEqual(DEFAULT_WORKSPACE_FILTER_STATE)
+
+    writeWorkspaceFilterState('alice@example.com', {
+      ...DEFAULT_WORKSPACE_FILTER_STATE,
+      source: 'personal',
+    })
+    expect(window.sessionStorage.getItem(key)).not.toBeNull()
+    clearWorkspaceFilterState('alice@example.com')
+    expect(window.sessionStorage.getItem(key)).toBeNull()
   })
 })

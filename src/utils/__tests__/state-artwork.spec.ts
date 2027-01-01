@@ -18,27 +18,27 @@ describe('state-artwork', () => {
 
     for (const key of STATE_ARTWORK_KEYS) {
       const item = STATE_ARTWORKS[key]
-      expect(item.filename).toMatch(/\.png$/)
+      expect(item.filename).toMatch(/\.webp$/)
       expect(item.defaultTitle.length).toBeGreaterThan(0)
       expect(item.defaultDescription.length).toBeGreaterThan(0)
     }
 
-    expect(STATE_ARTWORKS.access.filename).toBe('Access-ren.png')
+    expect(STATE_ARTWORKS.access.filename).toBe('Access-ren.webp')
     expect(STATE_ARTWORKS.access.httpStatus).toBe(200)
-    expect(STATE_ARTWORKS.illegal_action.filename).toBe('illegalAction-ren.png')
+    expect(STATE_ARTWORKS.illegal_action.filename).toBe('illegalAction-ren.webp')
   })
 
-  it('resolves PNG artwork urls and respects custom base urls', () => {
-    expect(resolveStateArtworkUrl('access', '/')).toBe('/state/Access-ren.png')
-    expect(resolveStateArtworkUrl('illegal_action', '/')).toBe('/state/illegalAction-ren.png')
-    expect(resolveStateArtworkUrl('not_found', '/')).toBe('/state/NotFound-ren.png')
+  it('resolves WebP artwork urls and respects custom base urls', () => {
+    expect(resolveStateArtworkUrl('access', '/')).toBe('/state/Access-ren.webp')
+    expect(resolveStateArtworkUrl('illegal_action', '/')).toBe('/state/illegalAction-ren.webp')
+    expect(resolveStateArtworkUrl('not_found', '/')).toBe('/state/NotFound-ren.webp')
     expect(resolveStateArtworkUrl('internal_server_error', '/app')).toBe(
-      '/app/state/InternalServerError-ren.png',
+      '/app/state/InternalServerError-ren.webp',
     )
 
     const resolved = getStateArtwork('too_many_requests', '/sub/')
     expect(resolved.httpStatus).toBe(429)
-    expect(resolved.src).toBe('/sub/state/TooManyRequests-ren.png')
+    expect(resolved.src).toBe('/sub/state/TooManyRequests-ren.webp')
     expect(resolved.tone).toBe('warning')
   })
 })

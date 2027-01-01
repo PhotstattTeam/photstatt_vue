@@ -23,6 +23,7 @@ import { UiDateTimePicker } from 'photstatt-ui/date-picker'
 import 'photstatt-ui/date-picker.css'
 
 import { PlanRepositoryError } from '@/repositories/plan-repository'
+import { useAuthStore } from '@/stores/auth'
 import { useTodoStore } from '@/stores/todo'
 import {
   MAX_PLAN_NOTE_LENGTH,
@@ -30,15 +31,17 @@ import {
   PLAN_STATUS_LABELS,
   PLAN_STATUSES,
   UNGROUPED_PLAN_GROUP_ID,
+  type AssignedProjectPlan,
   type PersonalPlan,
   type PersonalPlanInput,
   type PersonalWorkspacePlan,
   type PlanImage,
+  type PlanMemberOption,
   type PlanStatus,
   type PlanTag,
   type PlanTask,
 } from '@/types/TodoConstant'
-import { countCodePoints } from '@/utils/account-rules'
+import { countCodePoints, normalizeEmail } from '@/utils/account-rules'
 import {
   applyManualProgress,
   calculateTaskProgress,
@@ -46,11 +49,12 @@ import {
   collectUniquePlanTags,
   isPlanStatus,
   normalizeNote,
+  normalizePlanTaskInputs,
   normalizeTitle,
   resolvePlanProgress,
   restoreAutoProgress,
 } from '@/utils/plan'
-import { defaultPlanRange, floorToFiveMinutes, isValidPlanRange } from '@/utils/time'
+import { defaultPlanRange, floorToFiveMinutes, isValidPlanRange, ONE_HOUR_MS } from '@/utils/time'
 import PlanImageAttachments from './PlanImageAttachments.vue'
 import PlanTagBadge from './PlanTagBadge.vue'
 import PlanTagEditor from './PlanTagEditor.vue'
@@ -69,9 +73,15 @@ const props = withDefaults(
     show: boolean
     plan: PersonalWorkspacePlan | null
     initialDraft?: TodoEditorInitialDraft | null
+    currentUserEmail?: string
+    isSystemAdmin?: boolean
+    memberOptions?: readonly PlanMemberOption[]
   }>(),
   {
     initialDraft: null,
+    currentUserEmail: undefined,
+    isSystemAdmin: undefined,
+    memberOptions: () => [],
   },
 )
 
@@ -87,8 +97,10 @@ const emit = defineEmits<{
       tasks: PlanTask[]
     },
   ]
+  'open-issue': [payload: { issueId: string; projectId: string; subProjectId: string }]
 }>()
 
+const authStore = useAuthStore()
 const todoStore = useTodoStore()
 const formRef = ref<FormInst | null>(null)
 const tagEditorRef = ref<InstanceType<typeof PlanTagEditor> | null>(null)
@@ -96,23 +108,131 @@ const taskEditorRef = ref<InstanceType<typeof PlanTaskEditor> | null>(null)
 const imageAttachmentsRef = ref<InstanceType<typeof PlanImageAttachments> | null>(null)
 const submitting = ref(false)
 const submitError = ref('')
+const submitErrorRef = ref<HTMLElement | null>(null)
+const progressNumberWrapRef = ref<HTMLElement | null>(null)
 const imageProcessing = ref(false)
+const popoverDismissing = ref(false)
+const contentMounted = ref(false)
+let popoverDismissTimer: number | null = null
+let contentUnmountTimer: number | null = null
+let popoverListenerAttached = false
+let popoverPointerUpAttached = false
 let isUnmounted = false
 let submitSeq = 0
+let syncSeq = 0
 let syncingForm = false
+
+function clearPopoverDismissTimer(): void {
+  if (popoverDismissTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(popoverDismissTimer)
+    popoverDismissTimer = null
+  }
+}
+
+function clearContentUnmountTimer(): void {
+  if (contentUnmountTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(contentUnmountTimer)
+    contentUnmountTimer = null
+  }
+}
+
+function detachPopoverPointerUpListener(): void {
+  if (!popoverPointerUpAttached || typeof window === 'undefined') return
+  window.removeEventListener('pointerup', handlePopoverDismissPointerUp, true)
+  window.removeEventListener('pointercancel', handlePopoverDismissPointerUp, true)
+  popoverPointerUpAttached = false
+}
+
+//抬起后保留 50ms 再复位标志，保证紧随 pointerup 派发的遮罩 click 仍仅收起弹层而不连关抽屉
+function handlePopoverDismissPointerUp(): void {
+  detachPopoverPointerUpListener()
+  clearPopoverDismissTimer()
+  popoverDismissTimer = window.setTimeout(() => {
+    popoverDismissTimer = null
+    popoverDismissing.value = false
+  }, 50)
+}
+
+//捕获阶段检测点击打开中的原生 popover 外部区域（如日期选择器遮罩），本次点击仅收起弹层而不连关抽屉
+function handleDocumentPointerDownCapture(event: PointerEvent): void {
+  if (!props.show || typeof document === 'undefined') return
+  let openPopover: Element | null = null
+  try {
+    openPopover = document.querySelector(':popover-open')
+  } catch {
+    return
+  }
+  if (!openPopover) return
+  if (event.target instanceof Node && openPopover.contains(event.target)) return
+  popoverDismissing.value = true
+  clearPopoverDismissTimer()
+  detachPopoverPointerUpListener()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerup', handlePopoverDismissPointerUp, true)
+    window.addEventListener('pointercancel', handlePopoverDismissPointerUp, true)
+    popoverPointerUpAttached = true
+    //500ms 最长兜底超时，防止用户拖出窗口未触发 pointerup 导致遮罩永久锁死
+    popoverDismissTimer = window.setTimeout(() => {
+      popoverDismissTimer = null
+      detachPopoverPointerUpListener()
+      popoverDismissing.value = false
+    }, 500)
+  }
+}
+
+function setPopoverCaptureListener(active: boolean): void {
+  if (typeof document === 'undefined' || popoverListenerAttached === active) return
+  if (active) {
+    document.addEventListener('pointerdown', handleDocumentPointerDownCapture, true)
+  } else {
+    document.removeEventListener('pointerdown', handleDocumentPointerDownCapture, true)
+    detachPopoverPointerUpListener()
+    clearPopoverDismissTimer()
+    popoverDismissing.value = false
+  }
+  popoverListenerAttached = active
+}
+
+function getProgressNumberInputEl(): HTMLInputElement | null {
+  return progressNumberWrapRef.value?.querySelector('input.ui-input-number__input') ?? null
+}
+
+function syncProgressNumberInputA11y(): void {
+  const input = getProgressNumberInputEl()
+  if (input && input.getAttribute('aria-label') !== '计划进度百分比') {
+    input.setAttribute('aria-label', '计划进度百分比')
+  }
+}
+
+function syncProgressNumberInputDom(): void {
+  const input = getProgressNumberInputEl()
+  if (input) {
+    input.value = String(form.progress)
+  }
+}
 
 const statusOptions: UiSelectOption[] = PLAN_STATUSES.map((status) => ({
   label: PLAN_STATUS_LABELS[status],
   value: status,
 }))
 
-const groupOptions = computed<UiSelectOption[]>(() => [
-  { label: '未分组', value: UNGROUPED_PLAN_GROUP_ID },
-  ...todoStore.groups.map((group) => ({
-    label: group.name,
-    value: group.id,
-  })),
-])
+const groupOptions = computed<UiSelectOption[]>(() => {
+  const base: UiSelectOption[] = [
+    { label: '未分组', value: UNGROUPED_PLAN_GROUP_ID },
+    ...todoStore.groups.map((group) => ({
+      label: group.name,
+      value: group.id,
+    })),
+  ]
+  if (
+    !todoStore.groupsLoaded &&
+    form.groupId !== UNGROUPED_PLAN_GROUP_ID &&
+    !todoStore.groupMap.has(form.groupId)
+  ) {
+    base.push({ label: '加载中…', value: form.groupId })
+  }
+  return base
+})
 
 const form = reactive<{
   title: string
@@ -141,7 +261,84 @@ const form = reactive<{
 })
 
 const isEditMode = computed(() => props.plan !== null)
-const isProjectPlan = computed(() => props.plan?.source === 'project')
+const projectPlan = computed<AssignedProjectPlan | null>(() =>
+  props.plan?.source === 'project' ? props.plan : null,
+)
+const isProjectPlan = computed(() => projectPlan.value !== null)
+const effectiveUserEmail = computed(() =>
+  normalizeEmail(props.currentUserEmail ?? authStore.currentEmail),
+)
+const effectiveIsAdmin = computed(() => props.isSystemAdmin ?? authStore.isAdmin)
+
+//对齐 PRD 表 C：未显式标注 assigneeEmail 的个人视角项目计划默认视作本人负责
+const isProjectPlanAssignee = computed(() => {
+  if (!projectPlan.value) return false
+  const rawAssignee = projectPlan.value.assigneeEmail
+    ? normalizeEmail(projectPlan.value.assigneeEmail)
+    : ''
+  if (!rawAssignee) return true
+  return Boolean(effectiveUserEmail.value) && rawAssignee === effectiveUserEmail.value
+})
+const canManageProjectPlan = computed(
+  () => !isProjectPlan.value || effectiveIsAdmin.value || isProjectPlanAssignee.value,
+)
+const isTaskStructureReadOnly = computed(() => isProjectPlan.value && !canManageProjectPlan.value)
+const restrictTaskStatusToOwn = computed(() => isProjectPlan.value && !canManageProjectPlan.value)
+const hasEditableOwnTasks = computed(() => {
+  if (!restrictTaskStatusToOwn.value) return true
+  if (!effectiveUserEmail.value) return false
+  return form.tasks.some(
+    (task) => Boolean(task.assigneeEmail) && normalizeEmail(task.assigneeEmail!) === effectiveUserEmail.value,
+  )
+})
+
+const projectPlanAssigneeText = computed(() => {
+  const plan = projectPlan.value
+  if (!plan) return ''
+  const email = plan.assigneeEmail ? normalizeEmail(plan.assigneeEmail) : ''
+  const name = plan.assigneeName?.trim() ?? ''
+  if (name && email) return `${name} (${email})`
+  if (email) return email
+  if (name) return name
+  return '当前账号'
+})
+
+//汇总任务负责人下拉候选人（合并外部传入成员、计划负责人、当前账号与已有任务负责人）
+const resolvedMemberOptions = computed<PlanMemberOption[]>(() => {
+  const byEmail = new Map<string, PlanMemberOption>()
+  const register = (email?: string | null, displayName?: string | null): void => {
+    const normalized = email ? normalizeEmail(email) : ''
+    if (!normalized) return
+    const existing = byEmail.get(normalized)
+    const trimmedName = displayName?.trim() ?? ''
+    if (!existing) {
+      byEmail.set(normalized, {
+        email: normalized,
+        ...(trimmedName ? { displayName: trimmedName } : {}),
+      })
+    } else if (!existing.displayName && trimmedName) {
+      byEmail.set(normalized, { email: normalized, displayName: trimmedName })
+    }
+  }
+
+  for (const option of props.memberOptions) {
+    register(option.email, option.displayName)
+  }
+  if (projectPlan.value) {
+    register(projectPlan.value.assigneeEmail, projectPlan.value.assigneeName)
+  }
+  if (effectiveUserEmail.value) {
+    register(
+      effectiveUserEmail.value,
+      effectiveUserEmail.value === authStore.currentEmail ? authStore.displayName : undefined,
+    )
+  }
+  for (const task of form.tasks) {
+    register(task.assigneeEmail)
+  }
+  return [...byEmail.values()]
+})
+
 const drawerEyebrow = computed(() => {
   if (isProjectPlan.value) return 'PROJECT PLAN'
   return isEditMode.value ? 'EDIT PLAN' : 'NEW PLAN'
@@ -151,14 +348,46 @@ const drawerTitle = computed(() => {
   return isEditMode.value ? '编辑个人计划' : '新建个人计划'
 })
 const submitLabel = computed(() => {
-  if (isProjectPlan.value) return '更新状态与进度'
+  if (isProjectPlan.value) {
+    return canManageProjectPlan.value ? '更新状态与进度' : '更新我的任务状态'
+  }
   return isEditMode.value ? '保存修改' : '创建计划'
 })
+const submitDisabled = computed(
+  () => imageProcessing.value || (isProjectPlan.value && !canManageProjectPlan.value && !hasEditableOwnTasks.value),
+)
 const historyTags = computed(() => collectUniquePlanTags(todoStore.plans))
 const autoTaskProgress = computed(() => calculateTaskProgress(form.tasks))
 
-//打开抽屉或切换目标计划时同步表单并重置子编辑器草稿
+function handleOpenSourceIssue(): void {
+  const plan = projectPlan.value
+  const issueId = plan?.issueId?.trim()
+  if (!plan || !issueId) return
+  emit('open-issue', {
+    issueId,
+    projectId: plan.projectId,
+    subProjectId: plan.subProjectId,
+  })
+}
+
+function resetFormFields(): void {
+  form.title = ''
+  form.note = ''
+  form.startAt = null
+  form.endAt = null
+  form.status = 'not_started'
+  form.groupId = UNGROUPED_PLAN_GROUP_ID
+  form.progress = 0
+  form.progressManualOverride = false
+  form.tasks = []
+  form.tags = []
+  form.images = []
+}
+
+//打开抽屉或切换目标计划时同步表单、作废旧提交序号并重置子编辑器草稿
 async function syncFormFromProps(): Promise<void> {
+  const currentSyncSeq = ++syncSeq
+  submitSeq += 1
   syncingForm = true
   submitting.value = false
   submitError.value = ''
@@ -173,14 +402,16 @@ async function syncFormFromProps(): Promise<void> {
     form.startAt = props.plan.startAt
     form.endAt = props.plan.endAt
     form.status = props.plan.status
+    const rawGroupId = props.plan.source === 'personal' ? props.plan.groupId?.trim() ?? '' : ''
     const existingGroupId =
-      props.plan.source === 'personal' &&
-      props.plan.groupId &&
-      todoStore.groupMap.has(props.plan.groupId)
-        ? props.plan.groupId
+      rawGroupId && (!todoStore.groupsLoaded || todoStore.groupMap.has(rawGroupId))
+        ? rawGroupId
         : UNGROUPED_PLAN_GROUP_ID
     form.groupId = existingGroupId
-    form.tasks = (props.plan.tasks ?? []).map((task) => ({ ...task }))
+    //按 order 升序复制任务，防止乱序项目计划在提交重排时反转顺序
+    form.tasks = [...(props.plan.tasks ?? [])]
+      .sort((a, b) => a.order - b.order)
+      .map((task) => ({ ...task }))
     form.progressManualOverride = props.plan.progressManualOverride === true
     form.progress = resolvePlanProgress(
       form.tasks,
@@ -192,18 +423,20 @@ async function syncFormFromProps(): Promise<void> {
   } else {
     const range = defaultPlanRange()
     const draft = props.initialDraft
-    const draftStart =
-      typeof draft?.startAt === 'number' && Number.isFinite(draft.startAt)
-        ? floorToFiveMinutes(draft.startAt)
-        : range.startAt
-    const draftEnd =
-      typeof draft?.endAt === 'number' && Number.isFinite(draft.endAt)
-        ? floorToFiveMinutes(draft.endAt)
-        : range.endAt
+    const hasDraftStart = typeof draft?.startAt === 'number' && Number.isFinite(draft.startAt)
+    const hasDraftEnd = typeof draft?.endAt === 'number' && Number.isFinite(draft.endAt)
+    let draftStart = hasDraftStart ? floorToFiveMinutes(draft!.startAt!) : range.startAt
+    let draftEnd = hasDraftEnd ? floorToFiveMinutes(draft!.endAt!) : range.endAt
+    if (hasDraftStart && !hasDraftEnd) {
+      draftEnd = draftStart + ONE_HOUR_MS
+    } else if (!hasDraftStart && hasDraftEnd) {
+      draftStart = draftEnd - ONE_HOUR_MS
+    }
     const validDraftRange = isValidPlanRange(draftStart, draftEnd)
+    const rawDraftGroupId = draft?.groupId?.trim() ?? ''
     const draftGroupId =
-      draft?.groupId && todoStore.groupMap.has(draft.groupId)
-        ? draft.groupId
+      rawDraftGroupId && (!todoStore.groupsLoaded || todoStore.groupMap.has(rawDraftGroupId))
+        ? rawDraftGroupId
         : UNGROUPED_PLAN_GROUP_ID
 
     form.title = ''
@@ -220,43 +453,72 @@ async function syncFormFromProps(): Promise<void> {
   }
 
   await nextTick()
+  if (isUnmounted || currentSyncSeq !== syncSeq) return
   syncingForm = false
-  if (isUnmounted) return
+  syncProgressNumberInputA11y()
   formRef.value?.restoreValidation()
 }
 
 watch(
   [() => props.show, () => props.plan, () => props.initialDraft],
   ([visible]) => {
+    setPopoverCaptureListener(visible)
+    clearContentUnmountTimer()
     if (!visible) {
       submitSeq += 1
+      syncSeq += 1
       submitting.value = false
       submitError.value = ''
       imageProcessing.value = false
       tagEditorRef.value?.reset()
       taskEditorRef.value?.reset()
       imageAttachmentsRef.value?.reset()
+      if (contentMounted.value && typeof window !== 'undefined') {
+        //等待 320ms 抽屉退场动画结束后卸载表单 DOM 并释放 Base64 大图内存
+        contentUnmountTimer = window.setTimeout(() => {
+          contentUnmountTimer = null
+          if (!props.show) {
+            resetFormFields()
+            contentMounted.value = false
+          }
+        }, 320)
+      }
       return
     }
+    contentMounted.value = true
     void syncFormFromProps()
   },
   { immediate: true },
 )
 
-//打开期间若当前选中的自建计划组被外部（如跨标签页）删除，自动回退到“未分组”
-watch(
-  () => todoStore.groupMap,
-  (map) => {
-    if (!props.show || isProjectPlan.value) return
-    if (form.groupId !== UNGROUPED_PLAN_GROUP_ID && !map.has(form.groupId)) {
-      form.groupId = UNGROUPED_PLAN_GROUP_ID
-    }
-  },
-)
+//计划组加载完成或跨标签页删组后，若当前选中组不存在则自动回退到“未分组”
+watch([() => todoStore.groupMap, () => todoStore.groupsLoaded], ([map, loaded]) => {
+  if (!props.show || isProjectPlan.value || !loaded) return
+  if (form.groupId !== UNGROUPED_PLAN_GROUP_ID && !map.has(form.groupId)) {
+    form.groupId = UNGROUPED_PLAN_GROUP_ID
+  }
+})
+
+//保存报错出现时滚入视口，避免位于表单底部提交后报错条被顶出可视区
+watch(submitError, async (msg) => {
+  if (!msg) return
+  await nextTick()
+  if (isUnmounted || !submitErrorRef.value) return
+  const reduced =
+    typeof window !== 'undefined' &&
+    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+  submitErrorRef.value.scrollIntoView?.({
+    behavior: reduced ? 'auto' : 'smooth',
+    block: 'nearest',
+  })
+})
 
 onBeforeUnmount(() => {
   isUnmounted = true
   submitSeq += 1
+  syncSeq += 1
+  clearContentUnmountTimer()
+  setPopoverCaptureListener(false)
 })
 
 const rules: FormRules = {
@@ -344,6 +606,9 @@ function handleStatusChange(value: unknown): void {
   submitError.value = ''
   if (isPlanStatus(value)) {
     form.status = value
+    if (form.tasks.length === 0 && !form.progressManualOverride) {
+      form.progress = value === 'completed' ? 100 : 0
+    }
   }
 }
 
@@ -358,15 +623,23 @@ function handleGroupChange(value: unknown): void {
 
 function handleManualProgressChange(value: number | null): void {
   submitError.value = ''
-  if (typeof value !== 'number' || !Number.isFinite(value)) return
-  const next = applyManualProgress(value)
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    syncProgressNumberInputDom()
+    return
+  }
+  const clamped = clampPlanProgress(value, 0)
+  //UiInputNumber 失焦会无条件重发当前值，未实际变动时不要误锁为“已手动覆盖”
+  if (clamped === form.progress && !form.progressManualOverride) {
+    return
+  }
+  const next = applyManualProgress(clamped)
   form.progress = next.progress
   form.progressManualOverride = next.progressManualOverride
 }
 
 function handleRestoreAutoProgress(): void {
   submitError.value = ''
-  const next = restoreAutoProgress(form.tasks, form.progress)
+  const next = restoreAutoProgress(form.tasks, form.status === 'completed' ? 100 : 0)
   form.progress = next.progress
   form.progressManualOverride = next.progressManualOverride
 }
@@ -375,7 +648,12 @@ function handleTasksChange(nextTasks: PlanTask[]): void {
   submitError.value = ''
   form.tasks = nextTasks
   if (!form.progressManualOverride) {
-    form.progress = resolvePlanProgress(nextTasks, form.progress, false)
+    form.progress =
+      nextTasks.length === 0
+        ? form.status === 'completed'
+          ? 100
+          : 0
+        : resolvePlanProgress(nextTasks, form.progress, false)
   }
 }
 
@@ -388,20 +666,53 @@ function handleCancel(): void {
   handleShowChange(false)
 }
 
+function normalizeAndValidateTasks(): PlanTask[] | null {
+  if (form.tasks.some((task) => !normalizeTitle(task.title))) {
+    submitError.value = '存在空的计划任务标题，请补全或删除该任务'
+    return null
+  }
+  const { tasks, error } = normalizePlanTaskInputs(form.tasks)
+  if (error) {
+    submitError.value = error
+    return null
+  }
+  return tasks
+}
+
 async function handleSubmit(): Promise<void> {
   if (submitting.value || imageProcessing.value) return
   submitError.value = ''
 
   if (isProjectPlan.value && props.plan) {
-    emit('update-project-plan', {
-      id: props.plan.id,
-      status: form.status,
-      progress: clampPlanProgress(form.progress, 0),
-      progressManualOverride: form.progressManualOverride,
-      tasks: form.tasks.map((task, index) => ({
+    if (!canManageProjectPlan.value && !hasEditableOwnTasks.value) return
+    let nextTasks: PlanTask[]
+    if (canManageProjectPlan.value) {
+      const normalizedTasks = normalizeAndValidateTasks()
+      if (!normalizedTasks) return
+      nextTasks = normalizedTasks
+    } else {
+      nextTasks = form.tasks.map((task, index) => ({
         ...task,
         order: index,
-      })),
+      }))
+    }
+    emit('update-project-plan', {
+      id: props.plan.id,
+      status: canManageProjectPlan.value ? form.status : props.plan.status,
+      progress: canManageProjectPlan.value
+        ? clampPlanProgress(form.progress, 0)
+        : clampPlanProgress(
+            resolvePlanProgress(
+              nextTasks,
+              props.plan.progress,
+              props.plan.progressManualOverride,
+            ),
+            0,
+          ),
+      progressManualOverride: canManageProjectPlan.value
+        ? form.progressManualOverride
+        : props.plan.progressManualOverride === true,
+      tasks: nextTasks,
     })
     emit('update:show', false)
     return
@@ -418,15 +729,8 @@ async function handleSubmit(): Promise<void> {
     return
   }
 
-  const normalizedTasks = form.tasks.map((task, index) => ({
-    ...task,
-    title: normalizeTitle(task.title),
-    order: index,
-  }))
-  if (normalizedTasks.some((task) => !task.title)) {
-    submitError.value = '存在空的计划任务标题，请补全或删除该任务'
-    return
-  }
+  const normalizedTasks = normalizeAndValidateTasks()
+  if (!normalizedTasks) return
 
   const input: PersonalPlanInput = {
     title: normalizeTitle(form.title),
@@ -443,20 +747,42 @@ async function handleSubmit(): Promise<void> {
   }
 
   const seq = ++submitSeq
+  const emailSnapshot = authStore.currentEmail
   submitting.value = true
   try {
     if (props.plan) {
       const updated = await todoStore.update(props.plan.id, input)
-      if (isUnmounted || seq !== submitSeq || !props.show) return
+      if (
+        isUnmounted ||
+        seq !== submitSeq ||
+        !props.show ||
+        authStore.currentEmail !== emailSnapshot
+      ) {
+        return
+      }
       emit('saved', updated, 'edit')
     } else {
       const created = await todoStore.create(input)
-      if (isUnmounted || seq !== submitSeq || !props.show) return
+      if (
+        isUnmounted ||
+        seq !== submitSeq ||
+        !props.show ||
+        authStore.currentEmail !== emailSnapshot
+      ) {
+        return
+      }
       emit('saved', created, 'create')
     }
     emit('update:show', false)
   } catch (error: unknown) {
-    if (isUnmounted || seq !== submitSeq || !props.show) return
+    if (
+      isUnmounted ||
+      seq !== submitSeq ||
+      !props.show ||
+      authStore.currentEmail !== emailSnapshot
+    ) {
+      return
+    }
     submitError.value =
       error instanceof PlanRepositoryError ? error.message : '保存计划失败，请稍后重试'
   } finally {
@@ -475,26 +801,78 @@ async function handleSubmit(): Promise<void> {
     placement="right"
     width="min(34rem, 100vw)"
     :close-on-esc="!submitting"
-    :close-on-mask-click="!submitting"
+    :close-on-mask-click="!submitting && !popoverDismissing"
     :show-close="!submitting"
     @update:show="handleShowChange"
   >
-    <div class="flex flex-col gap-4" @click.stop>
+    <div v-if="contentMounted" class="flex flex-col gap-4" @click.stop>
       <UiAlert
-        v-if="isProjectPlan"
+        v-if="projectPlan"
         class="mb-1"
         type="info"
         title="项目计划只读边界"
-        description="项目计划的标题、起止时间与提示需由项目管理员调整；你可在此更新状态、进度与任务完成情况。"
+        :description="
+          canManageProjectPlan
+            ? '项目计划的标题、起止时间与提示需由项目管理员调整；你可在此更新状态、进度与管理本计划任务。'
+            : '你不是本计划负责人，当前仅可更新分配给自己的任务状态。'
+        "
       />
 
-      <UiAlert
-        v-if="submitError"
-        class="mb-1"
-        type="error"
-        title="无法保存计划"
-        :description="submitError"
-      />
+      <dl
+        v-if="projectPlan"
+        class="project-plan-meta m-0 grid grid-cols-2 gap-x-4 gap-y-3 rounded-ui border border-on-dark/20 bg-on-dark/4 p-3 max-[520px]:grid-cols-1"
+        aria-label="项目计划归属与来源信息"
+      >
+        <div class="flex min-w-0 flex-col gap-1">
+          <dt class="ui-type-meta text-on-dark/70!">所属项目</dt>
+          <dd class="ui-type-support m-0 flex flex-wrap items-center gap-2 break-words text-on-dark!">
+            <span>{{ projectPlan.projectName || '未命名项目' }}</span>
+            <UiTag v-if="projectPlan.projectArchived" size="small" type="warning">已归档</UiTag>
+          </dd>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-1">
+          <dt class="ui-type-meta text-on-dark/70!">所属子项目</dt>
+          <dd class="ui-type-support m-0 break-words text-on-dark!">
+            {{ projectPlan.subProjectName || '未指定子项目' }}
+          </dd>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-1">
+          <dt class="ui-type-meta text-on-dark/70!">计划负责人</dt>
+          <dd class="ui-type-support m-0 break-words text-on-dark!">
+            {{ projectPlanAssigneeText }}
+          </dd>
+        </div>
+
+        <div class="flex min-w-0 flex-col gap-1">
+          <dt class="ui-type-meta text-on-dark/70!">来源 Issue</dt>
+          <dd class="ui-type-support m-0 break-words text-on-dark!">
+            <button
+              v-if="projectPlan.issueId?.trim()"
+              type="button"
+              class="project-issue-link cursor-pointer border-0 bg-transparent p-0 text-left text-accent underline underline-offset-2 transition-opacity duration-120 hover:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              @click="handleOpenSourceIssue"
+            >
+              <template v-if="projectPlan.issueTitle?.trim()">
+                {{ projectPlan.issueTitle.trim() }} (#{{ projectPlan.issueId.trim() }})
+              </template>
+              <template v-else>
+                #{{ projectPlan.issueId.trim() }} · 查看来源 Issue
+              </template>
+            </button>
+            <span v-else class="text-on-dark/70!">直接创建（未关联 Issue）</span>
+          </dd>
+        </div>
+      </dl>
+
+      <div v-if="submitError" ref="submitErrorRef" class="mb-1">
+        <UiAlert
+          type="error"
+          title="无法保存计划"
+          :description="submitError"
+        />
+      </div>
 
       <UiForm
         ref="formRef"
@@ -543,6 +921,7 @@ async function handleSubmit(): Promise<void> {
           <UiSelect
             :value="form.status"
             :options="statusOptions"
+            :disabled="submitting || !canManageProjectPlan"
             placeholder="请选择计划状态"
             @update:value="handleStatusChange"
           />
@@ -558,7 +937,8 @@ async function handleSubmit(): Promise<void> {
           />
         </UiFormItem>
 
-        <UiFormItem label="计划进度（0–100%）" path="progress">
+        <fieldset class="m-0 mb-5 flex w-full min-w-0 flex-col gap-2 border-0 p-0">
+          <legend class="ui-type-label mb-2 block p-0 text-on-dark!">计划进度（0–100%）</legend>
           <div class="plan-progress-field flex w-full flex-col gap-2">
             <div class="flex flex-wrap items-center gap-3">
               <div class="min-w-[10rem] flex-1">
@@ -567,11 +947,12 @@ async function handleSubmit(): Promise<void> {
                   :min="0"
                   :max="100"
                   :step="1"
-                  :disabled="submitting"
+                  :disabled="submitting || !canManageProjectPlan"
+                  aria-label="计划进度滑块"
                   @update:value="handleManualProgressChange"
                 />
               </div>
-              <div class="w-[5.75rem] flex-none">
+              <div ref="progressNumberWrapRef" class="w-[5.75rem] flex-none">
                 <UiInputNumber
                   size="small"
                   :value="form.progress"
@@ -579,7 +960,7 @@ async function handleSubmit(): Promise<void> {
                   :max="100"
                   :step="5"
                   :precision="0"
-                  :disabled="submitting"
+                  :disabled="submitting || !canManageProjectPlan"
                   @update:value="handleManualProgressChange"
                 />
               </div>
@@ -607,7 +988,7 @@ async function handleSubmit(): Promise<void> {
               </div>
 
               <UiButton
-                v-if="form.progressManualOverride && form.tasks.length > 0"
+                v-if="form.progressManualOverride && canManageProjectPlan"
                 attr-type="button"
                 size="small"
                 secondary
@@ -618,20 +999,29 @@ async function handleSubmit(): Promise<void> {
               </UiButton>
             </div>
           </div>
-        </UiFormItem>
+        </fieldset>
 
-        <UiFormItem label="计划任务" path="tasks">
+        <fieldset class="m-0 mb-5 flex w-full min-w-0 flex-col gap-2 border-0 p-0">
+          <legend class="ui-type-label mb-2 block p-0 text-on-dark!">计划任务</legend>
           <PlanTaskEditor
             ref="taskEditorRef"
             :model-value="form.tasks"
             :disabled="submitting"
-            :read-only-structure="isProjectPlan"
+            :read-only-structure="isTaskStructureReadOnly"
+            :show-assignee="isProjectPlan"
+            :assignee-options="resolvedMemberOptions"
+            :current-user-email="effectiveUserEmail"
+            :restrict-status-to-own-tasks="restrictTaskStatusToOwn"
             @update:model-value="handleTasksChange"
             @interact="submitError = ''"
           />
-        </UiFormItem>
+        </fieldset>
 
-        <UiFormItem v-if="!isProjectPlan || form.tags.length > 0" label="自定义标签" path="tags">
+        <fieldset
+          v-if="!isProjectPlan || form.tags.length > 0"
+          class="m-0 mb-5 flex w-full min-w-0 flex-col gap-2 border-0 p-0"
+        >
+          <legend class="ui-type-label mb-2 block p-0 text-on-dark!">自定义标签</legend>
           <PlanTagEditor
             v-if="!isProjectPlan"
             ref="tagEditorRef"
@@ -652,7 +1042,7 @@ async function handleSubmit(): Promise<void> {
               surface="dark"
             />
           </div>
-        </UiFormItem>
+        </fieldset>
 
         <UiFormItem label="内容描述 / 提示" path="note">
           <UiInput
@@ -675,12 +1065,13 @@ async function handleSubmit(): Promise<void> {
           />
         </UiFormItem>
 
-        <div v-if="!isProjectPlan" class="-mt-2 mb-4">
+        <div v-if="!isProjectPlan || form.images.length > 0" class="-mt-2 mb-4">
           <PlanImageAttachments
             ref="imageAttachmentsRef"
             v-model="form.images"
             :active="show"
             :disabled="submitting"
+            :readonly="isProjectPlan"
             @update:processing="imageProcessing = $event"
             @interact="submitError = ''"
           />
@@ -697,7 +1088,7 @@ async function handleSubmit(): Promise<void> {
           attr-type="button"
           type="primary"
           :loading="submitting"
-          :disabled="imageProcessing"
+          :disabled="submitDisabled"
           @click="handleSubmit"
         >
           {{ submitLabel }}

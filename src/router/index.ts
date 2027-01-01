@@ -25,7 +25,9 @@ export interface RouteAccessSubject {
 
 //统一计算路由访问权限重定向目标；有权限时返回 null
 export function resolveAccessRedirect(
-  to: Pick<RouteLocationNormalizedGeneric, 'fullPath' | 'meta'>,
+  to: Pick<RouteLocationNormalizedGeneric, 'fullPath' | 'meta'> & {
+    query?: RouteLocationNormalizedGeneric['query']
+  },
   auth: RouteAccessSubject,
 ): RouteLocationRaw | null {
   const isPublic = to.meta.public === true
@@ -38,13 +40,15 @@ export function resolveAccessRedirect(
   }
 
   if (isPublic && auth.isAuthenticated) {
-    return '/'
+    return resolveSafeRedirect(to.query?.redirect)
   }
 
   const rawRoles = to.meta.roles
-  const requiredRoles: SystemRole[] = Array.isArray(rawRoles) ? rawRoles.filter(isSystemRole) : []
-  if (requiredRoles.length > 0 && !auth.hasRole(requiredRoles)) {
-    return '/403'
+  if (Array.isArray(rawRoles) && rawRoles.length > 0) {
+    const requiredRoles: SystemRole[] = rawRoles.filter(isSystemRole)
+    if (requiredRoles.length === 0 || !auth.hasRole(requiredRoles)) {
+      return '/403'
+    }
   }
 
   return null
@@ -59,6 +63,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: true,
       layout: 'auth',
+      title: '登录',
       transitionTitle: 'SIGN IN',
       transitionDescription: '使用本地账号登录，管理你的个人计划。',
     },
@@ -70,6 +75,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: true,
       layout: 'auth',
+      title: '注册',
       transitionTitle: 'REGISTER',
       transitionDescription: '创建本地演示账号并自动登录。',
     },
@@ -81,6 +87,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'app',
+      title: '个人计划',
       transitionTitle: 'TODO',
       transitionDescription: '管理你的个人计划与日程安排。',
     },
@@ -92,6 +99,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'app',
+      title: '数据统计',
       transitionTitle: 'INSIGHTS',
       transitionDescription: '查看个人计划的完成进度、状态分布与时间统计。',
     },
@@ -103,6 +111,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'docs',
+      title: '帮助文档',
       transitionGroup: 'docs',
       transitionTitle: 'DOCS',
       transitionDescription: '查阅 Photstatt 常用功能的操作步骤与使用说明。',
@@ -115,6 +124,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'docs',
+      title: '帮助文档',
       transitionGroup: 'docs',
       transitionTitle: 'DOCS',
       transitionDescription: '查阅 Photstatt 常用功能的操作步骤与使用说明。',
@@ -127,6 +137,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'app',
+      title: '导航页面',
       transitionTitle: 'NAVIGATION',
       transitionDescription: '快速访问站内功能模块与常用外部链接。',
     },
@@ -138,6 +149,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'app',
+      title: '友情链接',
       transitionTitle: 'FRIENDS',
       transitionDescription: '浏览推荐友站、关联项目与技术生态资源。',
     },
@@ -149,6 +161,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       public: false,
       layout: 'app',
+      title: '无访问权限',
       transitionTitle: '403',
       transitionDescription: '当前账号无权访问目标页面。',
     },
@@ -175,6 +188,13 @@ export function createAppRouter(
   const router = createRouter({
     history: history ?? createWebHistory(import.meta.env.BASE_URL),
     routes: mergedRoutes,
+    scrollBehavior(to, from, savedPosition) {
+      if (savedPosition) return savedPosition
+      if ((to.path === from.path && to.hash) || (to.hash && to.meta.transitionGroup === 'docs')) {
+        return false
+      }
+      return { top: 0 }
+    },
   })
 
   //前置守卫：依次校验登录态与路由角色要求
@@ -183,6 +203,12 @@ export function createAppRouter(
     return resolveAccessRedirect(to, auth) ?? true
   })
   //守卫只读本地 AuthStore 状态，不发起任何网络请求
+
+  //后置守卫：按当前路由 meta.title 动态同步浏览器标签页标题
+  router.afterEach((to) => {
+    if (typeof document === 'undefined') return
+    document.title = to.meta.title ? `${to.meta.title} · Photstatt` : 'Photstatt'
+  })
 
   return router
 }

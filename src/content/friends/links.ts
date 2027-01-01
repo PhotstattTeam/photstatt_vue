@@ -32,7 +32,7 @@ export const FRIEND_LINKS: readonly FriendLinkItem[] = [
     name: '西安建筑科技大学实验室安全教育',
     description: '西安建筑科技大学实验室安全教育是学校重要的安全教育内容，为师生提供实验室安全知识和技能培训。(请注意！！此网站并没有采用HTTPS协议，务必在信任的网络环境下访问)',
     href: 'http://xauat.jcedutec.com.cn:8821/user/login',
-    avatar: 'http://xauat.jcedutec.com.cn:8821/img/font.e5c6b94d.png',
+    avatar: '/friends/xauat-lab-safety.webp',
   }
 ]
 //按上述对象结构继续追加即可展示更多友链卡片，支持外链图标或 public 根路径图标

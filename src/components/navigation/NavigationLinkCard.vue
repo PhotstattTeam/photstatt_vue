@@ -12,6 +12,7 @@ import {
   type NavigationLinkKind,
 } from '@/types/Navigation'
 import { formatNavigationDestination, resolveNavigationLinkKind } from '@/utils/navigation'
+import { resolveAppAssetPath } from '@/utils/url'
 
 //声明单条导航数据入参
 const props = defineProps<{
@@ -38,19 +39,19 @@ const wrapperComponent = computed(() => {
   return 'div'
 })
 
-//构造对应外层容器的路由或外链属性
+//构造对应外层容器的路由或外链属性（站内根路径外链自动拼接 BASE_URL；占位 div 不滥用 aria-disabled）
 const wrapperAttrs = computed<Record<string, unknown>>(() => {
   if (linkKind.value === 'internal') {
     return { to: props.item.to!.trim() }
   }
   if (linkKind.value === 'external') {
     return {
-      href: props.item.href!.trim(),
+      href: resolveAppAssetPath(props.item.href!.trim()),
       target: openInNewTab.value ? '_blank' : undefined,
       rel: openInNewTab.value ? 'noopener noreferrer' : undefined,
     }
   }
-  return { 'aria-disabled': 'true' }
+  return {}
 })
 //通过动态组件复用同一份卡片内部模板，避免三种链接形态各写一遍重复结构
 </script>
@@ -88,7 +89,7 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
         </UiTag>
       </div>
 
-      <h3
+      <h2
         class="ui-type-item m-0 break-words transition-colors duration-120"
         :class="
           linkKind === 'placeholder'
@@ -97,7 +98,7 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
         "
       >
         {{ item.title }}
-      </h3>
+      </h2>
 
       <UiText level="support" tag="p" class="m-0 break-words text-muted!">
         {{ item.description }}
@@ -119,13 +120,18 @@ const wrapperAttrs = computed<Record<string, unknown>>(() => {
             : ''
         "
       >
-        <UiText level="meta" tag="span" class="m-0 text-inherit! transition-colors duration-120">
+        <UiText
+          v-if="linkKind === 'placeholder'"
+          level="meta"
+          tag="span"
+          class="m-0 text-inherit! transition-colors duration-120"
+        >
           {{ actionLabel }}
         </UiText>
 
         <svg
           v-if="linkKind === 'internal'"
-          class="size-[0.95rem] flex-none text-accent transition-transform duration-180 group-hover:translate-x-[3px] group-focus-visible:translate-x-[3px] motion-reduce:transform-none motion-reduce:transition-none"
+          class="size-[0.95rem] flex-none text-muted transition-[transform,color] duration-180 group-hover:translate-x-[3px] group-hover:text-accent group-focus-visible:translate-x-[3px] group-focus-visible:text-accent motion-reduce:transform-none motion-reduce:transition-none"
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"

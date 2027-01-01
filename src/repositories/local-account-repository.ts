@@ -35,7 +35,7 @@ export const DEMO_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
 
 //定义内置 0 级系统管理员账号常量
 const ADMIN_ACCOUNT_SALT = '70686f7473746174742d61646d696e30'
-const ADMIN_ACCOUNT_DIGEST = 'ee0d7259742aa5c7'
+const ADMIN_ACCOUNT_DIGEST = 'c2c721354d9c6e7f'
 
 export const ADMIN_ACCOUNT: Readonly<LocalAccount> = Object.freeze({
   email: PRESET_ADMIN_EMAIL,

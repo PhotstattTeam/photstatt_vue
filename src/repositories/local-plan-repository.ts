@@ -23,6 +23,7 @@ import {
   isRecord,
   isSafePlanImageSrc,
   isValidHexColor,
+  MAX_PLAN_IMAGE_DATA_URL_LENGTH,
   normalizeHexColor,
   normalizeImageName,
   normalizeNote,
@@ -42,7 +43,7 @@ import {
   isQuotaExceededError,
   resolveDefaultStorage,
 } from '@/utils/storage'
-import { floorToFiveMinutes, isValidPlanRange } from '@/utils/time'
+import { floorToFiveMinutes, isValidPlanRange, isValidTimestamp } from '@/utils/time'
 import { PlanRepositoryError, type PlanRepository } from './plan-repository'
 
 //定义本地存储键前缀、版本并重导字段上限常量
@@ -100,15 +101,11 @@ function toValidPlan(value: unknown): PersonalPlan | null {
     countCodePoints(title) < 1 ||
     countCodePoints(title) > MAX_PLAN_TITLE_LENGTH ||
     countCodePoints(note) > MAX_PLAN_NOTE_LENGTH ||
-    typeof rawStartAt !== 'number' ||
-    typeof rawEndAt !== 'number' ||
-    !Number.isFinite(rawStartAt) ||
-    !Number.isFinite(rawEndAt) ||
+    !isValidTimestamp(rawStartAt) ||
+    !isValidTimestamp(rawEndAt) ||
     !isPlanStatus(status) ||
-    typeof createdAt !== 'number' ||
-    !Number.isFinite(createdAt) ||
-    typeof updatedAt !== 'number' ||
-    !Number.isFinite(updatedAt)
+    !isValidTimestamp(createdAt) ||
+    !isValidTimestamp(updatedAt)
   ) {
     return null
   }
@@ -162,6 +159,7 @@ function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
   }
 
   const seenLabels = new Set<string>()
+  const seenIds = new Set<string>()
   const result: PlanTag[] = []
 
   for (const tag of rawTags) {
@@ -188,8 +186,12 @@ function validateAndNormalizeTags(rawTags?: PlanTagInput[]): PlanTag[] {
       throw new PlanRepositoryError('VALIDATION_ERROR', '标签颜色须为合法的十六进制色值（如 #2C64B8）')
     }
 
+    const rawId = typeof tag.id === 'string' ? tag.id.trim() : ''
+    const id = rawId && !seenIds.has(rawId) ? rawId : createPlanAssetId('tag')
+    seenIds.add(id)
+
     result.push({
-      id: typeof tag.id === 'string' && tag.id.trim() ? tag.id.trim() : createPlanAssetId('tag'),
+      id,
       label,
       color: normalizeHexColor(rawColor),
     })
@@ -217,6 +219,12 @@ function validateAndNormalizeImages(rawImages?: PlanImageInput[]): PlanImage[] {
       throw new PlanRepositoryError('VALIDATION_ERROR', '计划图片条目格式不合法')
     }
     const src = typeof image.src === 'string' ? image.src.trim() : ''
+    if (src.startsWith('data:') && src.length > MAX_PLAN_IMAGE_DATA_URL_LENGTH) {
+      throw new PlanRepositoryError(
+        'VALIDATION_ERROR',
+        '单张本地图片 Base64 数据超出存储上限（约 250 KB），请压缩后重试或改用外链',
+      )
+    }
     if (!isSafePlanImageSrc(src)) {
       throw new PlanRepositoryError(
         'VALIDATION_ERROR',
@@ -272,7 +280,7 @@ function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFiel
       `内容描述不能超过 ${MAX_PLAN_NOTE_LENGTH} 个字符`,
     )
   }
-  if (!Number.isFinite(input.startAt) || !Number.isFinite(input.endAt)) {
+  if (!isValidTimestamp(input.startAt) || !isValidTimestamp(input.endAt)) {
     throw new PlanRepositoryError('VALIDATION_ERROR', '开始和结束时间必须为合法时间戳')
   }
 
@@ -303,9 +311,16 @@ function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFiel
   ) {
     throw new PlanRepositoryError('VALIDATION_ERROR', '计划进度必须为 0–100 的数字')
   }
+  const fallbackProgress =
+    input.progress === undefined &&
+    normalizedTasks.tasks.length === 0 &&
+    !progressManualOverride &&
+    input.status === 'completed'
+      ? 100
+      : input.progress
   const progress = resolvePlanProgress(
     normalizedTasks.tasks,
-    input.progress,
+    fallbackProgress,
     progressManualOverride,
   )
 
@@ -329,6 +344,8 @@ function validateAndNormalizeInput(input: PersonalPlanInput): NormalizedPlanFiel
 export class LocalPlanRepository implements PlanRepository {
   readonly storageKey: string
   private readonly storageOverride?: Storage
+  private cachedRaw: string | null = null
+  private cachedPlans: PersonalPlan[] | null = null
 
   //按归一化邮箱生成独立存储键
   constructor(email: string, options: LocalPlanRepositoryOptions = {}) {
@@ -347,7 +364,7 @@ export class LocalPlanRepository implements PlanRepository {
     return this.storageOverride ?? resolveDefaultStorage()
   }
 
-  //读取、清洗并去重本地计划列表
+  //读取、清洗并去重本地计划列表（按 raw 字符串命中缓存，损坏或版本不匹配时抛错防止覆盖历史数据）
   private readPlans(): PersonalPlan[] {
     const storage = this.getStorage()
     if (!storage) return []
@@ -356,23 +373,42 @@ export class LocalPlanRepository implements PlanRepository {
     try {
       raw = storage.getItem(this.storageKey)
     } catch {
+      throw new PlanRepositoryError(
+        'STORAGE_UNAVAILABLE',
+        '无法读取个人计划数据，请检查浏览器存储权限',
+      )
+    }
+    if (raw === null) {
+      this.cachedRaw = null
+      this.cachedPlans = null
       return []
     }
-    if (!raw) return []
+    if (raw === this.cachedRaw && this.cachedPlans !== null) {
+      return this.cachedPlans.map(clonePlan)
+    }
 
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch {
-      return []
+      throw new PlanRepositoryError(
+        'STORAGE_CORRUPTED',
+        '本地计划数据已损坏，为防止覆盖历史记录已暂停写入，请导出备份或手动清理后重试',
+      )
     }
 
-    if (
-      !isRecord(parsed) ||
-      parsed.version !== PLANS_STORAGE_VERSION ||
-      !Array.isArray(parsed.plans)
-    ) {
-      return []
+    if (!isRecord(parsed) || !Array.isArray(parsed.plans)) {
+      throw new PlanRepositoryError(
+        'STORAGE_CORRUPTED',
+        '本地计划数据结构无效，为防止覆盖历史记录已暂停写入，请导出备份或手动清理后重试',
+      )
+    }
+
+    if (parsed.version !== PLANS_STORAGE_VERSION) {
+      throw new PlanRepositoryError(
+        'UNSUPPORTED_VERSION',
+        `本地计划数据版本不受支持（当前仅支持 v${PLANS_STORAGE_VERSION}），已暂停写入以保护原数据`,
+      )
     }
 
     const seen = new Set<string>()
@@ -384,24 +420,31 @@ export class LocalPlanRepository implements PlanRepository {
       plans.push(plan)
     }
 
-    return sortPlansByStartAt(plans)
+    const sorted = sortPlansByStartAt(plans)
+    this.cachedRaw = raw
+    this.cachedPlans = sorted
+    return sorted.map(clonePlan)
   }
-  //遇到损坏 JSON 或版本号不匹配时安全回退空数组，并通过 seen 集合去重重复 id
+  //仅在 storageKey 不存在时返回空数组；遇到损坏 JSON、非法结构或更高版本时抛错拒绝写入覆盖
 
-  //按统一排序将计划列表持久化落盘
+  //按统一排序将计划列表持久化落盘并更新原始字符串缓存
   private writePlans(plans: PersonalPlan[]): void {
     const storage = this.getStorage()
     if (!storage) {
       throw new PlanRepositoryError('STORAGE_UNAVAILABLE', '当前环境不支持本地存储')
     }
 
+    const sorted = sortPlansByStartAt(plans)
     const payload: StoredPlanPayload = {
       version: PLANS_STORAGE_VERSION,
-      plans: sortPlansByStartAt(plans),
+      plans: sorted,
     }
+    const serialized = JSON.stringify(payload)
 
     try {
-      storage.setItem(this.storageKey, JSON.stringify(payload))
+      storage.setItem(this.storageKey, serialized)
+      this.cachedRaw = serialized
+      this.cachedPlans = sorted.map(clonePlan)
     } catch (error: unknown) {
       if (isQuotaExceededError(error)) {
         throw new PlanRepositoryError(
@@ -453,6 +496,27 @@ export class LocalPlanRepository implements PlanRepository {
       throw new PlanRepositoryError('NOT_FOUND', '计划不存在')
     }
 
+    const effectiveTasks = patch.tasks !== undefined ? patch.tasks : current.tasks
+    const effectiveManualOverride =
+      patch.progressManualOverride !== undefined
+        ? patch.progressManualOverride
+        : current.progressManualOverride
+    let nextProgress = patch.progress !== undefined ? patch.progress : current.progress
+    //无任务且未人工覆盖时，仅传 status 更新需同步联动进度（完成 -> 100，其余 -> 0）
+    if (
+      patch.status !== undefined &&
+      patch.progress === undefined &&
+      patch.progressManualOverride === undefined &&
+      (!effectiveTasks || effectiveTasks.length === 0) &&
+      !effectiveManualOverride
+    ) {
+      if (patch.status === 'completed') {
+        nextProgress = 100
+      } else if (current.status === 'completed') {
+        nextProgress = 0
+      }
+    }
+
     const merged = validateAndNormalizeInput({
       title: patch.title !== undefined ? patch.title : current.title,
       note: patch.note !== undefined ? patch.note : current.note,
@@ -462,12 +526,9 @@ export class LocalPlanRepository implements PlanRepository {
       tags: patch.tags !== undefined ? patch.tags : current.tags,
       images: patch.images !== undefined ? patch.images : current.images,
       groupId: patch.groupId !== undefined ? patch.groupId : (current.groupId ?? null),
-      progress: patch.progress !== undefined ? patch.progress : current.progress,
-      progressManualOverride:
-        patch.progressManualOverride !== undefined
-          ? patch.progressManualOverride
-          : current.progressManualOverride,
-      tasks: patch.tasks !== undefined ? patch.tasks : current.tasks,
+      progress: nextProgress,
+      progressManualOverride: effectiveManualOverride,
+      tasks: effectiveTasks,
     })
 
     const updated: PersonalPlan = {

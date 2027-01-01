@@ -27,21 +27,20 @@ export interface TodoStoreDependencies {
 
 export interface LoadPlansOptions {
   silent?: boolean
+  reportErrorIfUnloaded?: boolean
 }
 
-//按 id 插入或替换计划并保持开始时间升序，避免并发加载与新建同时命中同一条记录时重复展示
+//按 id 插入或替换计划（排序统一交由异步列表控制器的 options.sort 执行一次）
 function upsertPlan(plans: PersonalPlan[], item: PersonalPlan): PersonalPlan[] {
   const exists = plans.some((plan) => plan.id === item.id)
-  const nextPlans = exists
-    ? plans.map((plan) => (plan.id === item.id ? item : plan))
-    : [...plans, item]
-  return sortPlansByStartAt(nextPlans)
+  return exists ? plans.map((plan) => (plan.id === item.id ? item : plan)) : [...plans, item]
 }
 
 //泛型账号作用域异步列表控制器：统一管理并发去重、silent 升级、写打断静默补拉与加载状态
 interface ScopedAsyncListOptions<T> {
   items: Ref<T[]>
   loading: Ref<boolean>
+  loaded: Ref<boolean>
   loadError: Ref<string>
   fallbackErrorMessage: string
   sort: (list: readonly T[]) => T[]
@@ -58,6 +57,7 @@ function createScopedAsyncList<T>(options: ScopedAsyncListOptions<T>) {
     email: string
     seq: number
     silent: boolean
+    reportErrorIfUnloaded: boolean
     promise: Promise<T[]>
   } | null = null
 
@@ -73,6 +73,7 @@ function createScopedAsyncList<T>(options: ScopedAsyncListOptions<T>) {
     options.loadError.value = ''
     if (clearItems) {
       options.items.value = []
+      options.loaded.value = false
     }
   }
 
@@ -83,12 +84,14 @@ function createScopedAsyncList<T>(options: ScopedAsyncListOptions<T>) {
         options.onUnauthenticated()
       } else {
         options.items.value = []
+        options.loaded.value = false
         options.loadError.value = ''
       }
       return []
     }
 
     const silent = loadOptions.silent === true
+    const reportErrorIfUnloaded = loadOptions.reportErrorIfUnloaded === true
     //同账号已有最新批次的在途拉取时直接复用；若非 silent 调用复用了 silent 请求则同步升级 loading 与错误提示权
     if (inFlight && inFlight.email === email && inFlight.seq === requestSeq) {
       if (!silent && inFlight.silent) {
@@ -107,26 +110,32 @@ function createScopedAsyncList<T>(options: ScopedAsyncListOptions<T>) {
       options.loading.value = true
     }
 
-    const requestPromise = options.fetchList()
     const flight = {
       email,
       seq,
       silent,
+      reportErrorIfUnloaded,
       promise: Promise.resolve<T[]>([]),
     }
 
     flight.promise = (async () => {
       try {
-        const list = await requestPromise
-        //仅当请求仍属于最新批次且账号未切换时才回写内存，否则返回空数组防止串出新账号数据
+        const list = await options.fetchList()
+        //仅当请求仍属于最新批次且账号未切换时才回写内存；同账号被写操作打断时返回当前内存快照
         if (seq === requestSeq && options.getCurrentEmail() === email) {
           options.loadError.value = ''
           options.items.value = options.sort(list)
+          options.loaded.value = true
+          return options.items.value
+        }
+        if (options.getCurrentEmail() === email && options.items.value.length > 0) {
           return options.items.value
         }
         return []
       } catch (error: unknown) {
-        if (seq === requestSeq && options.getCurrentEmail() === email && !flight.silent) {
+        const shouldReportError =
+          !flight.silent || (flight.reportErrorIfUnloaded && !options.loaded.value)
+        if (seq === requestSeq && options.getCurrentEmail() === email && shouldReportError) {
           options.loadError.value =
             error instanceof Error && error.message.trim()
               ? error.message.trim()
@@ -149,12 +158,16 @@ function createScopedAsyncList<T>(options: ScopedAsyncListOptions<T>) {
   }
 
   function applyMutation(email: string, updater: (current: T[]) => T[]): void {
-    const interrupted = inFlight !== null && inFlight.email === email
+    const interruptedFlight = inFlight !== null && inFlight.email === email ? inFlight : null
+    const reportErrorIfUnloaded =
+      interruptedFlight !== null &&
+      (!interruptedFlight.silent || interruptedFlight.reportErrorIfUnloaded) &&
+      !options.loaded.value
     requestSeq += 1
     invalidate()
     options.items.value = options.sort(updater(options.items.value))
-    if (interrupted) {
-      void load({ silent: true }).catch(() => {})
+    if (interruptedFlight) {
+      void load({ silent: true, reportErrorIfUnloaded }).catch(() => {})
     }
   }
 
@@ -174,9 +187,23 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     //当前账号下的个人计划与自建计划组列表及加载状态
     const plans = ref<PersonalPlan[]>([])
     const loading = ref(false)
+    const plansLoaded = ref(false)
     const loadError = ref('')
     const groups = ref<PlanGroup[]>([])
     const groupsLoading = ref(false)
+    const pendingOpenPlanId = ref<string | null>(null)
+
+    //记录待在个人计划主页打开详情抽屉的计划 ID（供跨页点击跳转中转）
+    function requestOpenPlan(planId: string | null): void {
+      pendingOpenPlanId.value = planId
+    }
+
+    function consumePendingOpenPlan(): string | null {
+      const id = pendingOpenPlanId.value
+      pendingOpenPlanId.value = null
+      return id
+    }
+    const groupsLoaded = ref(false)
     const groupsLoadError = ref('')
 
     const groupMap = computed(() => new Map(groups.value.map((group) => [group.id, group])))
@@ -192,7 +219,8 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     let repository: PlanRepository | null = null
     let groupRepository: PlanGroupRepository | null = null
     const itemMutationSeq = new Map<string, number>()
-    let groupMutationSeq = 0
+    const groupItemMutationSeq = new Map<string, number>()
+    let groupReorderSeq = 0
 
     //构建指定邮箱的计划与计划组仓储实例（一期按邮箱分键存 localStorage，二期直接替换为后端仓储）
     function buildRepository(email: string): PlanRepository {
@@ -258,6 +286,7 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     const planListController = createScopedAsyncList<PersonalPlan>({
       items: plans,
       loading,
+      loaded: plansLoaded,
       loadError,
       fallbackErrorMessage: '加载个人计划失败，请稍后重试',
       sort: sortPlansByStartAt,
@@ -270,6 +299,7 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     const groupListController = createScopedAsyncList<PlanGroup>({
       items: groups,
       loading: groupsLoading,
+      loaded: groupsLoaded,
       loadError: groupsLoadError,
       fallbackErrorMessage: '加载个人计划组失败，请稍后重试',
       sort: sortPlanGroups,
@@ -282,8 +312,10 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     function clear(): void {
       planListController.advanceAndClear(true)
       groupListController.advanceAndClear(true)
+      pendingOpenPlanId.value = null
       itemMutationSeq.clear()
-      groupMutationSeq += 1
+      groupItemMutationSeq.clear()
+      groupReorderSeq += 1
       boundEmail = ''
       repository = null
       groupRepository = null
@@ -355,21 +387,65 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     ): Promise<void> {
       const normalized = groupId.trim()
       if (!normalized) return
+      const seqByPlanId = new Map<string, number>()
+      const bumpPlanSeq = (id: string): void => {
+        const nextSeq = (itemMutationSeq.get(id) ?? 0) + 1
+        itemMutationSeq.set(id, nextSeq)
+        seqByPlanId.set(id, nextSeq)
+      }
+
       if (typeof repo.clearGroupReferences === 'function') {
-        const nextPlans = await repo.clearGroupReferences(normalized)
+        for (const plan of plans.value) {
+          if (plan.groupId === normalized) {
+            bumpPlanSeq(plan.id)
+          }
+        }
+        const updatedList = await repo.clearGroupReferences(normalized)
         if (auth.currentEmail !== email) return
-        planListController.applyMutation(email, () => nextPlans)
+        const updatedById = new Map(updatedList.map((plan) => [plan.id, plan]))
+        planListController.applyMutation(email, (current) =>
+          current.map((plan) => {
+            const expectedSeq = seqByPlanId.get(plan.id)
+            if (expectedSeq !== undefined && itemMutationSeq.get(plan.id) !== expectedSeq) {
+              return plan
+            }
+            const refreshed = updatedById.get(plan.id)
+            if (refreshed) {
+              return refreshed
+            }
+            return plan.groupId === normalized ? { ...plan, groupId: null } : plan
+          }),
+        )
         return
       }
-      //未实现批量解绑接口的仓储先读取全量列表再逐条清除，防止仅靠内存 plans 漏掉未加载记录
+      //未实现批量解绑接口的仓储逐条更新；仅更新内存中仍存在且序号未变的计划，严禁复活已删计划
       const allPlans = await repo.list()
       const affected = allPlans.filter((plan) => plan.groupId === normalized)
+      const updatedById = new Map<string, PersonalPlan>()
       for (const plan of affected) {
-        const updated = await repo.update(plan.id, { groupId: null })
-        if (auth.currentEmail === email) {
-          planListController.applyMutation(email, (current) => upsertPlan(current, updated))
+        bumpPlanSeq(plan.id)
+        try {
+          const updated = await repo.update(plan.id, { groupId: null })
+          updatedById.set(updated.id, updated)
+        } catch (error: unknown) {
+          if (error instanceof PlanRepositoryError && error.code === 'NOT_FOUND') {
+            continue
+          }
+          throw error
         }
       }
+      if (auth.currentEmail !== email || (updatedById.size === 0 && seqByPlanId.size === 0)) return
+      planListController.applyMutation(email, (current) =>
+        current.map((plan) => {
+          const expectedSeq = seqByPlanId.get(plan.id)
+          if (expectedSeq !== undefined && itemMutationSeq.get(plan.id) !== expectedSeq) {
+            return plan
+          }
+          const updated = updatedById.get(plan.id)
+          if (updated) return updated
+          return plan.groupId === normalized ? { ...plan, groupId: null } : plan
+        }),
+      )
     }
 
     //删除个人计划组后，将该组下全部计划移至“未分组”（不删除计划本身）
@@ -383,12 +459,16 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
       return groupListController.load(options)
     }
 
-    //新建、重命名、排序与删除自建计划组（先解绑原组计划引用再删组，防止删组成功但解绑失败留下悬空 groupId）
+    //新建、重命名、排序与删除自建计划组（按单组 ID 隔离并发写操作，仅重排使用全局序列号并在乱序时补拉）
     async function createGroup(name: string): Promise<PlanGroup> {
       const { email, repo } = requireGroupRepository()
-      const seq = ++groupMutationSeq
+      const reorderSeq = groupReorderSeq
       const created = await repo.create({ name })
-      if (auth.currentEmail !== email || seq !== groupMutationSeq) return created
+      if (auth.currentEmail !== email) return created
+      if (reorderSeq !== groupReorderSeq) {
+        void loadGroups({ silent: true }).catch(() => {})
+        return created
+      }
       groupListController.applyMutation(email, (current) => [
         ...current.filter((item) => item.id !== created.id),
         created,
@@ -398,9 +478,15 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
 
     async function renameGroup(id: string, name: string): Promise<PlanGroup> {
       const { email, repo } = requireGroupRepository()
-      const seq = ++groupMutationSeq
+      const itemSeq = (groupItemMutationSeq.get(id) ?? 0) + 1
+      groupItemMutationSeq.set(id, itemSeq)
+      const reorderSeq = groupReorderSeq
       const updated = await repo.update(id, { name })
-      if (auth.currentEmail !== email || seq !== groupMutationSeq) return updated
+      if (auth.currentEmail !== email || groupItemMutationSeq.get(id) !== itemSeq) return updated
+      if (reorderSeq !== groupReorderSeq) {
+        void loadGroups({ silent: true }).catch(() => {})
+        return updated
+      }
       groupListController.applyMutation(email, (current) =>
         current.map((item) => (item.id === updated.id ? updated : item)),
       )
@@ -409,9 +495,9 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
 
     async function reorderGroups(orderedIds: readonly string[]): Promise<PlanGroup[]> {
       const { email, repo } = requireGroupRepository()
-      const seq = ++groupMutationSeq
+      const seq = ++groupReorderSeq
       const reordered = await repo.reorder(orderedIds)
-      if (auth.currentEmail !== email || seq !== groupMutationSeq) return reordered
+      if (auth.currentEmail !== email || seq !== groupReorderSeq) return reordered
       groupListController.applyMutation(email, () => reordered)
       return reordered
     }
@@ -433,10 +519,20 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     async function removeGroup(id: string): Promise<void> {
       const { email, repo } = requireGroupRepository()
       const { repo: planRepo } = requireRepository()
-      const seq = ++groupMutationSeq
+      if (groupsLoaded.value && !groups.value.some((group) => group.id === id)) {
+        await repo.remove(id)
+        return
+      }
+      const itemSeq = (groupItemMutationSeq.get(id) ?? 0) + 1
+      groupItemMutationSeq.set(id, itemSeq)
+      const reorderSeq = groupReorderSeq
       await unassignGroupOnRepository(email, planRepo, id)
       await repo.remove(id)
-      if (auth.currentEmail !== email || seq !== groupMutationSeq) return
+      if (auth.currentEmail !== email || groupItemMutationSeq.get(id) !== itemSeq) return
+      if (reorderSeq !== groupReorderSeq) {
+        void loadGroups({ silent: true }).catch(() => {})
+        return
+      }
       groupListController.applyMutation(email, (current) =>
         current.filter((item) => item.id !== id),
       )
@@ -454,8 +550,10 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
         }
         planListController.advanceAndClear(true)
         groupListController.advanceAndClear(true)
+        pendingOpenPlanId.value = null
         itemMutationSeq.clear()
-        groupMutationSeq += 1
+        groupItemMutationSeq.clear()
+        groupReorderSeq += 1
         boundEmail = nextEmail
         repository = buildRepository(nextEmail)
         groupRepository = buildGroupRepository(nextEmail)
@@ -469,15 +567,20 @@ export function createTodoStore(storeId = 'todo', deps: TodoStoreDependencies = 
     return {
       plans,
       loading,
+      plansLoaded,
       loadError,
       groups,
       groupMap,
       groupsLoading,
+      groupsLoaded,
       groupsLoadError,
       summary,
       totalCount,
       completedCount,
       pendingCount,
+      pendingOpenPlanId,
+      requestOpenPlan,
+      consumePendingOpenPlan,
       load,
       create,
       update,

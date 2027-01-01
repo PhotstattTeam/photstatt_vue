@@ -14,6 +14,7 @@ declare module 'vue-router' {
     public?: boolean
     roles?: readonly SystemRole[]
     layout?: RouteLayout
+    title?: string
     transitionGroup?: string
     transitionTitle?: string
     transitionDescription?: string

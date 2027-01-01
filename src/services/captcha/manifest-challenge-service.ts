@@ -41,9 +41,9 @@ interface ChallengeRecord {
 }
 
 export interface ManifestChallengeServiceOptions {
-  /** 测试或自定义场景可直接注入静态清单；不传时每次出题动态读取 manifest.json */
+  //测试或自定义场景可直接注入静态清单；不传时按环境读取 manifest.json
   manifest?: CaptchaManifest
-  /** 自定义清单加载器 */
+  //自定义清单加载器
   loadManifest?: () => Promise<CaptchaManifest>
   now?: () => number
   random?: () => number
@@ -83,15 +83,18 @@ function pickOne<T>(items: readonly T[], random: () => number): T {
 export class ManifestChallengeService implements ChallengeService {
   private readonly records = new Map<string, ChallengeRecord>()
   private readonly staticManifest?: CaptchaManifest
+  private readonly hasCustomLoader: boolean
   private readonly manifestLoader: () => Promise<CaptchaManifest>
   private readonly now: () => number
   private readonly random: () => number
   private readonly ttlMs: number
   private readonly maxAttempts: number
+  private cachedManifest: CaptchaManifest | null = null
   private inFlightManifest: Promise<CaptchaManifest> | null = null
 
   constructor(options: ManifestChallengeServiceOptions = {}) {
     this.staticManifest = options.manifest ? parseCaptchaManifest(options.manifest) : undefined
+    this.hasCustomLoader = options.loadManifest !== undefined
     this.manifestLoader = options.loadManifest ?? (() => loadCaptchaManifest())
     this.now = options.now ?? (() => Date.now())
     this.random = options.random ?? Math.random
@@ -107,12 +110,21 @@ export class ManifestChallengeService implements ChallengeService {
 
   private async resolveManifest(): Promise<CaptchaManifest> {
     if (this.staticManifest) return this.staticManifest
+    const shouldCache = !this.hasCustomLoader && !import.meta.env.DEV
+    if (shouldCache && this.cachedManifest) return this.cachedManifest
     if (this.inFlightManifest) return this.inFlightManifest
-    const request = this.manifestLoader().finally(() => {
-      if (this.inFlightManifest === request) {
-        this.inFlightManifest = null
-      }
-    })
+    const request = this.manifestLoader()
+      .then((manifest) => {
+        if (shouldCache) {
+          this.cachedManifest = manifest
+        }
+        return manifest
+      })
+      .finally(() => {
+        if (this.inFlightManifest === request) {
+          this.inFlightManifest = null
+        }
+      })
     this.inFlightManifest = request
     return request
   }
@@ -281,5 +293,6 @@ export class ManifestChallengeService implements ChallengeService {
 
   reset(): void {
     this.records.clear()
+    this.cachedManifest = null
   }
 }

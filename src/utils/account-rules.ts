@@ -42,7 +42,7 @@ export function createEmailRules(): FormItemRule[] {
   ]
 }
 
-//生成注册密码字段表单校验规则（校验非空与 8–72 字节长度）
+//生成注册密码字段表单校验规则（校验非空与 8–72 字节长度，提示文案面向用户保持通俗）
 export function createPasswordRules(): FormItemRule[] {
   return [
     {
@@ -52,7 +52,9 @@ export function createPasswordRules(): FormItemRule[] {
         const raw = typeof value === 'string' ? value : ''
         if (!raw) return new Error('请输入密码')
         if (!isPasswordLengthValid(raw)) {
-          return new Error(`密码长度须为 ${PASSWORD_MIN_BYTES}–${PASSWORD_MAX_BYTES} 字节`)
+          return new Error(
+            `密码长度须为 ${PASSWORD_MIN_BYTES}–${PASSWORD_MAX_BYTES} 字节（约 8–72 个英文字符或 3–24 个汉字）`,
+          )
         }
         return true
       },

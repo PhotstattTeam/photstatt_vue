@@ -632,4 +632,71 @@ describe('TodoStore', () => {
     expect(todo.groupsLoading).toBe(false)
     expect(todo.groupsLoadError).toBe('计划组加载超时')
   })
+
+  it('keeps concurrent group create and rename results and resets loading when fetchList throws synchronously', async () => {
+    const auth = useAuthStore()
+    await auth.login('demo@photstatt.local', 'demo12345')
+
+    const existingGroup = {
+      id: 'grp-existing',
+      name: '旧组名',
+      order: 0,
+      createdAt: 100,
+      updatedAt: 100,
+    }
+    let resolveCreate!: (group: typeof existingGroup) => void
+    let resolveRename!: (group: typeof existingGroup) => void
+
+    const useConcurrentGroupTodo = createTodoStore('todo-concurrent-groups', {
+      createGroupRepository: () => ({
+        list: async () => [existingGroup],
+        create: () =>
+          new Promise((resolve) => {
+            resolveCreate = resolve
+          }),
+        update: () =>
+          new Promise((resolve) => {
+            resolveRename = resolve
+          }),
+        reorder: async () => [],
+        remove: async () => {},
+      }),
+    })
+
+    const todo = useConcurrentGroupTodo()
+    await todo.loadGroups()
+
+    const createPromise = todo.createGroup('新建组')
+    const renamePromise = todo.renameGroup('grp-existing', '新组名')
+
+    resolveRename({ ...existingGroup, name: '新组名', updatedAt: 200 })
+    await renamePromise
+    resolveCreate({ id: 'grp-new', name: '新建组', order: 1, createdAt: 201, updatedAt: 201 })
+    await createPromise
+
+    expect(todo.groups.map((g) => ({ id: g.id, name: g.name }))).toEqual([
+      { id: 'grp-existing', name: '新组名' },
+      { id: 'grp-new', name: '新建组' },
+    ])
+
+    const useSyncThrowTodo = createTodoStore('todo-sync-throw', {
+      createRepository: () => ({
+        list: () => {
+          throw new Error('同步抛出异常')
+        },
+        get: async () => null,
+        create: async () => {
+          throw new Error('unused')
+        },
+        update: async () => {
+          throw new Error('unused')
+        },
+        remove: async () => {},
+      }),
+    })
+    const syncThrowTodo = useSyncThrowTodo()
+    await expect(syncThrowTodo.load()).rejects.toThrow('同步抛出异常')
+    expect(syncThrowTodo.loading).toBe(false)
+    expect(syncThrowTodo.loadError).toBe('同步抛出异常')
+  })
 })

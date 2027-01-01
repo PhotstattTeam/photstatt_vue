@@ -13,6 +13,7 @@ import {
   formatPlanRange,
   getLocalDayStart,
   isValidPlanRange,
+  isValidTimestamp,
   ONE_DAY_MS,
   ONE_HOUR_MS,
   overlapsTimeRange,
@@ -64,15 +65,22 @@ export function resolveSchedulePlanVisualClasses(
   return classes
 }
 
-//按当日裁剪状态格式化周视图计划卡片的时间段文案（正确处理跨天首日、中间日与末日）
+//按当日裁剪状态格式化周视图计划卡片的时间段文案（正确处理跨天首日、中间日、末日与精确结束于次日 00:00）
 export function formatWeekEventTimeLabel(
-  event: Pick<TimeGridEventLayout, 'plan' | 'clippedStart' | 'clippedEnd'>,
+  event: Pick<TimeGridEventLayout, 'plan' | 'clippedStart' | 'clippedEnd'> & {
+    dayStart?: number
+  },
 ): string {
   if (event.clippedStart && event.clippedEnd) {
     return '全天延续'
   }
+  const endsAtNextMidnight =
+    typeof event.dayStart === 'number' &&
+    Number.isFinite(event.dayStart) &&
+    !event.clippedEnd &&
+    event.plan.endAt === addLocalDays(event.dayStart, 1)
   const startTime = formatPlanDateTime(event.plan.startAt).slice(11)
-  const endTime = formatPlanDateTime(event.plan.endAt).slice(11)
+  const endTime = endsAtNextMidnight ? '24:00' : formatPlanDateTime(event.plan.endAt).slice(11)
   if (event.clippedStart) {
     return `延续 → ${endTime}`
   }
@@ -217,21 +225,19 @@ export function buildSchedulePlanTooltip(
 
 //按视图刻度吸附时间戳（PRD 6.8：日=5分钟、周=整点、月=按天）
 export function snapTimestampToGranularity(timestamp: number, mode: ScheduleViewMode): number {
-  if (!Number.isFinite(timestamp)) return floorToFiveMinutes(Date.now())
+  if (!isValidTimestamp(timestamp)) return floorToFiveMinutes(Date.now())
   if (mode === 'day') {
     return floorToFiveMinutes(timestamp)
   }
   if (mode === 'week') {
+    //使用当前时刻的分钟/秒/毫秒差回退整点，避免秋季夏令时重复小时跳回上一个同名小时
     const date = new Date(timestamp)
-    return new Date(
-      date.getFullYear(),
-      date.getMonth(),
-      date.getDate(),
-      date.getHours(),
-      0,
-      0,
-      0,
-    ).getTime()
+    return (
+      timestamp -
+      date.getMinutes() * 60_000 -
+      date.getSeconds() * 1000 -
+      date.getMilliseconds()
+    )
   }
   return getLocalDayStart(timestamp)
 }
@@ -241,17 +247,18 @@ export function buildDraftRangeForSlot(
   slotTimestamp: number,
   mode: ScheduleViewMode,
 ): { startAt: number; endAt: number } {
+  const safeTimestamp = isValidTimestamp(slotTimestamp) ? slotTimestamp : Date.now()
   if (mode === 'month') {
-    const dayStart = getLocalDayStart(slotTimestamp)
+    const dayStart = getLocalDayStart(safeTimestamp)
     const date = new Date(dayStart)
     const startAt = new Date(date.getFullYear(), date.getMonth(), date.getDate(), 9, 0, 0, 0).getTime()
     return { startAt, endAt: startAt + ONE_HOUR_MS }
   }
   if (mode === 'week') {
-    const startAt = snapTimestampToGranularity(slotTimestamp, 'week')
+    const startAt = snapTimestampToGranularity(safeTimestamp, 'week')
     return { startAt, endAt: startAt + ONE_HOUR_MS }
   }
-  const startAt = snapTimestampToGranularity(slotTimestamp, 'day')
+  const startAt = snapTimestampToGranularity(safeTimestamp, 'day')
   return { startAt, endAt: startAt + 6 * FIVE_MINUTES_MS }
 }
 //日视图默认 30 分钟区间，周视图与月视图默认 1 小时区间
@@ -370,10 +377,16 @@ export function buildMonthGrid(
 export function buildDayTimeGridEvents(
   dayStart: number,
   plans: readonly PersonalWorkspacePlan[],
+  options: { minVisualDurationMs?: number } = {},
 ): TimeGridEventLayout[] {
   const nextDayStart = addLocalDays(dayStart, 1)
-  const dayDuration = nextDayStart - dayStart
-  if (dayDuration <= 0) return []
+  if (nextDayStart <= dayStart) return []
+
+  const TOTAL_MINUTES = 24 * 60
+  const minVisualMinutes = Math.min(
+    TOTAL_MINUTES,
+    Math.max(5, Math.round((options.minVisualDurationMs ?? FIVE_MINUTES_MS) / 60_000)),
+  )
 
   const overlapping = plans
     .filter(
@@ -384,15 +397,33 @@ export function buildDayTimeGridEvents(
     .map((plan) => {
       const clampedStart = Math.max(plan.startAt, dayStart)
       const clampedEnd = Math.min(plan.endAt, nextDayStart)
+      //按本地墙钟分钟数 [0, 1440] 映射定位，避免夏令时 23/25 小时切换日中午计划偏离 50%
+      const startDate = new Date(clampedStart)
+      const endDate = new Date(clampedEnd)
+      const rawStartMin =
+        clampedStart === dayStart ? 0 : startDate.getHours() * 60 + startDate.getMinutes()
+      const rawEndMin =
+        clampedEnd === nextDayStart ? TOTAL_MINUTES : endDate.getHours() * 60 + endDate.getMinutes()
+      const safeEndMin = Math.max(rawStartMin, rawEndMin)
+      const desiredEndMin = Math.max(safeEndMin, rawStartMin + minVisualMinutes)
+
+      //先执行贴底上钳得出最终展示区间，再参与聚类与分栏，防止深夜短计划同列像素重叠
+      let visualStartMin = rawStartMin
+      let visualEndMin = desiredEndMin
+      if (visualEndMin > TOTAL_MINUTES) {
+        visualEndMin = TOTAL_MINUTES
+        visualStartMin = Math.max(0, TOTAL_MINUTES - Math.max(minVisualMinutes, safeEndMin - rawStartMin))
+      }
+
       return {
         plan,
-        clampedStart,
-        clampedEnd,
+        visualStartMin,
+        visualEndMin,
         clippedStart: plan.startAt < dayStart,
         clippedEnd: plan.endAt > nextDayStart,
       }
     })
-    .sort((a, b) => a.clampedStart - b.clampedStart || b.clampedEnd - a.clampedEnd)
+    .sort((a, b) => a.visualStartMin - b.visualStartMin || b.visualEndMin - a.visualEndMin)
 
   if (overlapping.length === 0) return []
 
@@ -406,22 +437,23 @@ export function buildDayTimeGridEvents(
     const assigned: Array<{ item: (typeof overlapping)[number]; col: number }> = []
 
     for (const item of cluster) {
-      let col = colEnds.findIndex((end) => end <= item.clampedStart)
+      let col = colEnds.findIndex((end) => end <= item.visualStartMin)
       if (col < 0) {
         col = colEnds.length
-        colEnds.push(item.clampedEnd)
+        colEnds.push(item.visualEndMin)
       } else {
-        colEnds[col] = item.clampedEnd
+        colEnds[col] = item.visualEndMin
       }
       assigned.push({ item, col })
     }
 
     const columnCount = Math.max(1, colEnds.length)
-    const minHeightPercent = (FIVE_MINUTES_MS / dayDuration) * 100
     for (const { item, col } of assigned) {
-      const topPercent = ((item.clampedStart - dayStart) / dayDuration) * 100
-      const rawHeight = ((item.clampedEnd - item.clampedStart) / dayDuration) * 100
-      const heightPercent = Math.min(100 - topPercent, Math.max(minHeightPercent, rawHeight))
+      const topPercent = (item.visualStartMin / TOTAL_MINUTES) * 100
+      const heightPercent = Math.min(
+        100 - topPercent,
+        ((item.visualEndMin - item.visualStartMin) / TOTAL_MINUTES) * 100,
+      )
       layouts.push({
         plan: item.plan,
         dayStart,
@@ -439,20 +471,20 @@ export function buildDayTimeGridEvents(
   }
 
   for (const item of overlapping) {
-    if (cluster.length === 0 || item.clampedStart < clusterEnd) {
+    if (cluster.length === 0 || item.visualStartMin < clusterEnd) {
       cluster.push(item)
-      clusterEnd = Math.max(clusterEnd, item.clampedEnd)
+      clusterEnd = Math.max(clusterEnd, item.visualEndMin)
     } else {
       flushCluster()
       cluster.push(item)
-      clusterEnd = item.clampedEnd
+      clusterEnd = item.visualEndMin
     }
   }
   flushCluster()
 
   return layouts
 }
-//先按重叠关系切簇再在簇内贪心分配列，互不重叠的时段可占满整列宽度
+//先按最终视觉展示区间切簇分栏，互不重叠占满整列，深夜贴底短计划也能正确并排两列
 
 //格式化小时与分钟刻度标签，以及由分钟偏移反算当日时间戳
 export function formatHourLabel(hour: number): string {
@@ -578,6 +610,7 @@ export function computeGanttBarGeometry(
   plan: Pick<PersonalWorkspacePlan, 'startAt' | 'endAt'>,
   windowStart: number,
   windowEnd: number,
+  options: { minTrackWidthPx?: number; minBarWidthPx?: number } = {},
 ): GanttBarGeometry {
   const duration = windowEnd - windowStart
   if (duration <= 0 || !overlapsTimeRange(plan.startAt, plan.endAt, windowStart, windowEnd)) {
@@ -594,8 +627,14 @@ export function computeGanttBarGeometry(
   const clampedEnd = Math.min(plan.endAt, windowEnd)
   const rawLeft = ((clampedStart - windowStart) / duration) * 100
   const rawWidth = ((clampedEnd - clampedStart) / duration) * 100
-  const widthPercent = Math.min(100, Math.max(0.6, rawWidth))
-  const leftPercent = Math.min(rawLeft, 100 - widthPercent)
+  const minTrackWidthPx = options.minTrackWidthPx
+  const minBarWidthPx = options.minBarWidthPx ?? 24
+  const minWidthPercent =
+    typeof minTrackWidthPx === 'number' && Number.isFinite(minTrackWidthPx) && minTrackWidthPx > 0
+      ? Math.min(100, Math.max(0.6, (minBarWidthPx / minTrackWidthPx) * 100))
+      : 0.6
+  const widthPercent = Math.min(100, Math.max(minWidthPercent, rawWidth))
+  const leftPercent = Math.max(0, Math.min(rawLeft, 100 - widthPercent))
 
   return {
     visible: true,
@@ -675,13 +714,19 @@ export function computeDraggedPlanRange(
   }
 
   if (kind === 'move') {
+    const duration = Math.max(FIVE_MINUTES_MS, baseEnd - baseStart)
     if (mode === 'month') {
       const startAt = shiftPoint(baseStart)
-      const endAt = Math.max(startAt + FIVE_MINUTES_MS, shiftPoint(baseEnd))
+      const shiftedEnd = shiftPoint(baseEnd)
+      const sameLocalDay = getLocalDayStart(baseStart) === getLocalDayStart(baseEnd)
+      //跨春季夏令时跳时若原起点落在不存在小时被顺延，保留原持续时长避免被压缩为 5 分钟
+      const endAt =
+        shiftedEnd <= startAt || (sameLocalDay && shiftedEnd - startAt < duration)
+          ? startAt + duration
+          : shiftedEnd
       return { startAt, endAt }
     }
     const startAt = shiftPoint(baseStart)
-    const duration = Math.max(FIVE_MINUTES_MS, baseEnd - baseStart)
     return {
       startAt,
       endAt: startAt + duration,

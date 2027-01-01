@@ -29,6 +29,7 @@ import {
   verifyPassword,
 } from '@/utils/password'
 import { clearSession, readSession, writeSession } from '@/utils/session'
+import { clearWorkspaceFilterState } from '@/utils/plan-filter'
 
 //定义统一认证异常类
 export class AuthError extends Error {
@@ -108,12 +109,17 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
     }
     //存储失败直接抛错，避免界面显示已登录但刷新失效
 
-    //从本地存储重新同步会话状态
+    //从本地存储重新同步会话状态（登出或切号时同步清理上一账号会话筛选态）
     function restoreSession(): Session | null {
       authSeq += 1
       activeLoadingSeq = 0
       loading.value = false
-      session.value = readSession(deps.storage)
+      const prevEmail = session.value?.email ?? ''
+      const nextSession = readSession(deps.storage)
+      if (prevEmail && nextSession?.email !== prevEmail) {
+        clearWorkspaceFilterState(prevEmail)
+      }
+      session.value = nextSession
       return session.value
     }
 
@@ -227,11 +233,15 @@ export function createAuthStore(storeId = 'auth', deps: AuthStoreDependencies = 
     }
     //账号不存在与密码错误返回同一文案，避免泄露邮箱注册状态
 
-    //退出登录并保留本地账号表与计划数据
+    //退出登录并保留本地账号表与计划数据，同时清除当前会话筛选状态
     function logout(): void {
       authSeq += 1
       activeLoadingSeq = 0
       loading.value = false
+      const prevEmail = session.value?.email ?? ''
+      if (prevEmail) {
+        clearWorkspaceFilterState(prevEmail)
+      }
       clearSession(deps.storage)
       session.value = null
     }
